@@ -16,6 +16,8 @@ class AuthSession(Base):
 
 
 class CustomRole(Base):
+    """Custom roles and optional admin/user policies. Only custom roles use UserRole."""
+
     __tablename__ = "iam_roles"
 
     id = Column(Integer, primary_key=True, autoincrement=True)

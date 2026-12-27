@@ -2,11 +2,20 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from fastapi.routing import APIRoute
 
 from api.v1.ci import batch_update_failure_status, router, update_failure_status
 from contracts.schemas import DailyFailureBatchUpdateRequest, DailyFailureUpdateRequest
+
+
+def _request(*, assign: bool = False) -> Request:
+    request = Request({"type": "http"})
+    grants = {"ci.failure.read", "ci.failure.update", "ci.failure.batch_update"}
+    if assign:
+        grants.add("ci.failure.assign")
+    request.state.grants = frozenset(grants)
+    return request
 
 
 def _record(record_id: int, owner: str | None):
@@ -63,16 +72,52 @@ async def test_delegation_does_not_allow_transfer_or_partial_update():
     with pytest.raises(HTTPException) as denied:
         await batch_update_failure_status(
             ids=[1, 2], update=DailyFailureBatchUpdateRequest(notes="changed"), current_user=user, db=db,
+            request=_request(),
         )
     assert denied.value.status_code == 403
     assert all(record.notes is None for record in records)
     with pytest.raises(HTTPException) as denied:
         await update_failure_status(
             record_id=1, update=DailyFailureUpdateRequest(owner=None), current_user=user, db=db,
+            request=_request(),
         )
     assert denied.value.status_code == 403
     assert records[0].owner == "alice"
     db.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("batch", [False, True])
+async def test_admin_without_assignment_can_update_notes_but_not_change_owner(batch):
+    record = _record(1, "alice")
+    db = AsyncMock()
+    db.execute.return_value = SimpleNamespace(
+        scalars=lambda: SimpleNamespace(all=lambda: [record]),
+        scalar_one_or_none=lambda: record,
+    )
+    user = SimpleNamespace(username="admin", role="admin")
+
+    async def update(**fields):
+        if batch:
+            return await batch_update_failure_status(
+                ids=[1], update=DailyFailureBatchUpdateRequest(**fields), current_user=user, db=db,
+                request=_request(),
+            )
+        return await update_failure_status(
+            record_id=1, update=DailyFailureUpdateRequest(**fields), current_user=user, db=db,
+            request=_request(),
+        )
+
+    for owner in ("bob", None):
+        with pytest.raises(HTTPException) as denied:
+            await update(owner=owner, notes="must not persist")
+        assert denied.value.status_code == 403
+        assert record.owner == "alice" and record.notes is None
+        db.commit.assert_not_awaited()
+
+    await update(notes="changed")
+    assert record.notes == "changed" and record.owner == "alice"
+    db.commit.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -84,6 +129,7 @@ async def test_single_update_persists_normalized_owner():
     response = await update_failure_status(
         record_id=record.id,
         update=DailyFailureUpdateRequest(processing_status="处理中", owner="  alice  "),
+        request=_request(assign=True),
         current_user=SimpleNamespace(username="admin", role="admin"),
         db=db,
     )
@@ -104,6 +150,7 @@ async def test_batch_update_persists_owner_for_every_selected_record():
     response = await batch_update_failure_status(
         ids=[record.id for record in records],
         update=DailyFailureBatchUpdateRequest(owner="  bob  "),
+        request=_request(assign=True),
         current_user=SimpleNamespace(username="admin", role="admin"),
         db=db,
     )
@@ -124,6 +171,7 @@ async def test_batch_update_can_explicitly_clear_owner():
     await batch_update_failure_status(
         ids=[record.id],
         update=DailyFailureBatchUpdateRequest(owner=None),
+        request=_request(assign=True),
         current_user=SimpleNamespace(username="admin", role="admin"),
         db=db,
     )

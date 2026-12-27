@@ -212,6 +212,103 @@ async def approve(client, body, path="/roles"):
     return preview.json()
 
 
+async def test_builtin_menu_changes_reach_existing_sessions(iam, monkeypatch):
+    from api.main import create_app
+    from api.v1 import ci
+
+    app = create_app()
+    app.dependency_overrides[get_db] = lambda: iam.db
+    monkeypatch.setattr(ci, "get_watch_config", AsyncMock(return_value=ci.WorkflowWatchConfigSchema()))
+    pair = await begin_session(iam.db, iam.db.sync.get(User, 2))
+    auth = {"Authorization": f"Bearer {pair['access_token']}"}
+    path = "/api/v1/ci/workflow-watch-config"
+    permissions = ["ci.workflow.read", "ci.workflow.watch_view"]
+    body = role(builtin=True, code="user", name="社区成员", permissions=permissions)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test", headers=auth) as client:
+        assert (await client.get(path)).status_code == 403
+        preview = await approve(iam.client, body)
+        assert preview["affected_users"] == 1 and preview["added"] == permissions
+        assert (await client.get(path)).status_code == 200
+        assert (await client.put(path, json={})).status_code == 403
+        rows = (await iam.client.get("/roles")).json()["items"]
+        assert len(rows) == 3
+        member = next(r for r in rows if r["code"] == "user")
+        assert member["builtin"] and member["version"] == 1 and member["permissions"] == permissions
+        revoked = await approve(iam.client, {**body, "version": 1, "permissions": []})
+        assert revoked["removed"] == permissions
+        assert (await client.get(path)).status_code == 403
+    latest = (await iam.client.get("/audit")).json()["items"][0]
+    assert latest["action"] == "role.update" and latest["actor_id"] == 1
+    assert latest["before"]["permissions"] == permissions and latest["after"]["permissions"] == []
+
+
+async def test_builtin_admin_policy_replaces_defaults_and_projects_member_role_changes(iam):
+    client = iam.client
+    body = role(builtin=True, code="admin", name="管理员", permissions=[])
+    removed = await approve(client, body)
+    assert "project.read" in removed["removed"]
+    assert (await effective_access(iam.db, iam.db.sync.get(User, 3)))["permissions"] == []
+    # A preview for a new admin must include the target role's actual policy, not its factory defaults.
+    promote = await member_change(client, role="admin")
+    old = (await client.post("/users/2/preview", json=promote)).json()
+    assert old["added"] == []
+    policy = ["project.assign", "project.claim", "project.read"]
+    change = {**body, "permissions": policy, "version": 1}
+    await approve(client, change)
+    stale = {**promote, "preview_token": old["preview_token"]}
+    assert (await client.put("/users/2/roles", json=stale)).status_code == 409
+    promote = await member_change(client, role="admin")
+    assert (await approve(client, promote, "/users/2"))["added"] == policy
+    assert (await effective_access(iam.db, iam.db.sync.get(User, 2)))["permissions"] == policy
+    # Revoking the default policy must preserve overlapping custom grants.
+    await approve(client, role())
+    await approve(client, await member_change(client, roles=["reader"]), "/users/2")
+    preview = await approve(client, {**body, "version": 2})
+    assert preview["affected_users"] == 2
+    assert (await effective_access(iam.db, iam.db.sync.get(User, 2)))["permissions"] == ["project.read"]
+
+
+async def test_builtin_change_requires_current_revision_and_member_set(iam):
+    client = iam.client
+    change = role(builtin=True, code="user", name="社区成员")
+    preview = (await client.post("/roles/preview", json=change)).json()
+    assert (await effective_access(iam.db, iam.db.sync.get(User, 2)))["permissions"] == []
+    await approve(client, await member_change(client, 3, role="user"), "/users/3")
+    assert (await client.put("/roles", json={**change, "preview_token": preview["preview_token"]})).status_code == 409
+    member_before = await member_change(client)
+    current = await approve(client, change)
+    assert current["affected_users"] == 2
+    assert (await client.put("/roles", json={**change, "preview_token": current["preview_token"]})).status_code == 409
+    assert (await client.post("/users/2/preview", json=member_before)).status_code == 409
+
+
+async def test_builtin_policies_cannot_be_assigned_as_custom_roles_or_changed_without_a_diff(iam):
+    client = iam.client
+    body = role(builtin=True, code="admin", name="管理员")
+    await approve(client, body)
+    no_change = {**body, "version": 1}
+    assert (await client.post("/roles/preview", json=no_change)).status_code == 422
+    for code in ("admin", "user", "super_admin"):
+        draft = await member_change(client, roles=[code])
+        assert (await client.post("/users/2/preview", json=draft)).status_code == 422
+    assert (await effective_access(iam.db, iam.db.sync.get(User, 2)))["permissions"] == []
+    assert len((await client.get("/audit")).json()["items"]) == 1
+
+
+@pytest.mark.parametrize("overrides", [
+    {"builtin": False}, {"code": "super_admin", "name": "超级管理员"},
+    {"name": "改名"}, {"description": "改说明"}, {"remove": True},
+    {"permissions": ["project.read", "project.assign"]},
+    {"permissions": ["project.claim"]}, {"permissions": ["entry.login"]},
+    {"code": "admin", "name": "管理员", "permissions": ["iam.role.assign"]},
+    {"code": "admin", "name": "管理员", "permissions": ["entry.login"]},
+])
+async def test_builtin_role_metadata_and_permission_boundaries(iam, overrides):
+    body = {**role(builtin=True, code="user", name="社区成员"), **overrides}
+    assert (await iam.client.post("/roles/preview", json=body)).status_code in {403, 422}
+    assert iam.db.sync.scalar(select(AuthorizationAudit)) is None
+
+
 async def test_effective_access_and_audit_follow_assignment_and_revocation(iam):
     client = iam.client
     user = iam.db.sync.get(User, 2)
@@ -266,8 +363,9 @@ async def test_only_super_admin_and_no_self_assignment(iam):
         iam.actor = actor
         for path in ("/users", "/roles", "/permissions", "/audit"):
             assert (await client.get(path)).status_code == 403
-        assert (await client.post("/roles/preview", json=role())).status_code == 403
-        assert (await client.put("/roles", json=role())).status_code == 403
+        for change in (role(), role(builtin=True, code="user", name="社区成员")):
+            assert (await client.post("/roles/preview", json=change)).status_code == 403
+            assert (await client.put("/roles", json=change)).status_code == 403
 
 
 async def test_requires_current_preview_and_exact_changes(iam, monkeypatch):

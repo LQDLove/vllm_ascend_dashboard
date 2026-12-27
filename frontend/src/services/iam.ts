@@ -56,6 +56,7 @@ export interface Preview {
 
 export type RoleDraft = Pick<Role, 'code' | 'name' | 'description' | 'permissions' | 'version'> & {
   reason: string
+  builtin?: boolean
   remove?: boolean
 }
 export type MemberDraft = Pick<Member, 'role' | 'roles' | 'role_expirations' | 'actions_permission' | 'authorization_version'> & {
