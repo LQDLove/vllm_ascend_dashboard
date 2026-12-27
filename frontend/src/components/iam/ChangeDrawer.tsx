@@ -30,9 +30,13 @@ export default function ChangeDrawer({ target, roles, catalog, onClose }: Props)
   const member = 'member' in target ? target.member : null
   const role = 'role' in target ? target.role : null
   const remove = 'remove' in target && target.remove
-  const label = member ? `调整授权 · ${member.username}` : role ? `${remove ? '删除' : '编辑'}角色 · ${role.name}` : '新建角色'
+  const label = member ? `调整授权 · ${member.username}` : role?.builtin ? `调整授权 · ${role.name}` :
+    role ? `${remove ? '删除' : '编辑'}角色 · ${role.name}` : '新建角色'
   const nameOf = (code: string) => roles.find((item) => item.code === code)?.name ?? code
   const selected: string[] = Form.useWatch('roles', form) ?? []
+  const permissions: string[] | undefined = Form.useWatch('permissions', form)
+  const unchanged = role?.builtin && (!permissions || (permissions.length === role.permissions.length &&
+    permissions.every((code) => role.permissions.includes(code))))
   const expired = member ? expiredRoles(member) : []
   const listRoles = (codes: string[], expirations: Member['role_expirations']) =>
     codes.map((code) => `${nameOf(code)}（${expiryLabel(expirations?.[code])}）`).join('、') || '无'
@@ -51,9 +55,11 @@ export default function ChangeDrawer({ target, roles, catalog, onClose }: Props)
       authorization_version: member.authorization_version,
       reason,
     } : {
-      name: data.name.trim(),
-      code: data.code.trim(),
-      description: data.description?.trim() ?? '',
+      ...(role?.builtin ? { builtin: true, name: role.name, code: role.code, description: '' } : {
+        name: data.name.trim(),
+        code: data.code.trim(),
+        description: data.description?.trim() ?? '',
+      }),
       permissions: data.permissions,
       version: role?.version ?? 0,
       reason,
@@ -105,7 +111,7 @@ export default function ChangeDrawer({ target, roles, catalog, onClose }: Props)
             {review ? '返回编辑' : '取消'}
           </Button>
           <Button type="primary" danger={!!remove || !!adminChange} loading={busy}
-            disabled={!!adminChange && !confirmed} onClick={review ? save : () => form.submit()}>
+            disabled={review ? !!adminChange && !confirmed : unchanged} onClick={review ? save : () => form.submit()}>
             {review ? (remove ? '确认删除' : '确认保存') : '预览变更'}
           </Button>
         </Flex>
@@ -153,6 +159,14 @@ export default function ChangeDrawer({ target, roles, catalog, onClose }: Props)
             <Form.Item name="actions_permission" label="Actions 专项授权" valuePropName="checked"
               extra="执行函数、重跑失败任务等需要同时具备对应操作权限和专项授权。">
               <Switch checkedChildren="已授权" unCheckedChildren="未授权" />
+            </Form.Item>
+          </>
+        ) : role?.builtin ? (
+          <>
+            <Alert showIcon type="info" style={{ marginBottom: 16 }}
+              message={`影响当前 ${role.user_count} 名${role.name}及新增成员，不影响附加角色授权。`} />
+            <Form.Item name="permissions">
+              <PermissionList catalog={catalog} baseRole={role.code} />
             </Form.Item>
           </>
         ) : (

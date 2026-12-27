@@ -11,12 +11,14 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 
 from api.deps import CurrentSuperAdminUser, DbSession
-from iam.catalog import PERMISSIONS, builtin_permissions
+from iam.catalog import PERMISSIONS
 from iam.models import AuthorizationAudit, CustomRole, UserGrantVersion, UserRole
 from iam.store import (
     BUILTIN_ROLES,
+    EDITABLE_BUILTINS,
     Grants,
     audit,
+    base_permissions,
     delegable_permissions,
     fingerprint,
     guard_user_change,
@@ -36,6 +38,7 @@ class Change(BaseModel):
 
 
 class RoleChange(Change):
+    builtin: bool = Field(default=False, strict=True)
     code: str = Field(pattern=r"^[a-z][a-z0-9_-]{1,47}$")
     name: str = Field(min_length=1, max_length=64)
     description: str = Field(default="", max_length=500)
@@ -102,20 +105,26 @@ def _role_dict(role: CustomRole) -> dict:
     }
 
 
+def _builtin_dict(code: str, policy: CustomRole | None) -> dict:
+    return {
+        "code": code, "name": BUILTIN_ROLES[code], "description": "",
+        "permissions": sorted(base_permissions(code, policy)), "version": policy.version if policy else 0,
+    }
+
+
 @router.get("/roles")
 async def role_list(db: DbSession, current_user: CurrentSuperAdminUser):
     builtin_count = dict((await db.execute(select(User.role, func.count()).group_by(User.role))).all())
     members = dict((await db.execute(select(UserRole.role_id, func.count()).group_by(UserRole.role_id))).all())
+    roles = (await db.execute(select(CustomRole).order_by(CustomRole.code))).scalars().all()
+    policies = {role.code: role for role in roles if role.code in EDITABLE_BUILTINS}
     items = [
-        {
-            "code": code, "name": name, "description": "", "builtin": True,
-            "permissions": sorted(builtin_permissions(code)), "version": 0,
-            "user_count": builtin_count.get(code, 0),
-        }
-        for code, name in BUILTIN_ROLES.items()
+        {**_builtin_dict(code, policies.get(code)), "builtin": True, "user_count": builtin_count.get(code, 0)}
+        for code in BUILTIN_ROLES
     ]
-    for role in (await db.execute(select(CustomRole).order_by(CustomRole.code))).scalars():
-        items.append({**_role_dict(role), "builtin": False, "user_count": members.get(role.id, 0)})
+    for role in roles:
+        if role.code not in BUILTIN_ROLES:
+            items.append({**_role_dict(role), "builtin": False, "user_count": members.get(role.id, 0)})
     return {"items": items}
 
 
@@ -149,27 +158,40 @@ async def audit_list(
 
 
 async def _change_role(db: DbSession, actor: User, request: RoleChange, *, apply: bool):
-    if request.code in BUILTIN_ROLES or request.name in {"普通成员", *BUILTIN_ROLES.values()}:
-        raise HTTPException(403, "内置角色不可新增、修改或删除")
+    if request.builtin:
+        if (request.code not in EDITABLE_BUILTINS or request.remove
+                or request.name != BUILTIN_ROLES[request.code] or request.description):
+            raise HTTPException(403, "仅能调整管理员、社区成员的权限，不能修改内置角色信息")
+    elif request.code in BUILTIN_ROLES or request.name in {"普通成员", *BUILTIN_ROLES.values()}:
+        raise HTTPException(403, "不能将内置角色作为自定义角色操作")
     codes = set(request.permissions)
-    if not request.remove and codes != delegable_permissions(request.permissions):
+    if not request.remove and codes != delegable_permissions(request.permissions, admin=request.code == "admin"):
         raise HTTPException(422, "存在不可委派的权限，或尚未选择依赖权限")
 
     if apply:
         await lock_administrators(db, actor.id)
-    query = select(CustomRole).where(CustomRole.code == request.code)
+    query = select(CustomRole).where(CustomRole.code == request.code).execution_options(populate_existing=True)
     role = (await db.execute(query.with_for_update() if apply else query)).scalar_one_or_none()
     if request.version != (role.version if role else 0) or (request.remove and not role):
         raise HTTPException(409, "角色版本已变化，请刷新后重试")
     members = []
-    if role:
+    assignments = None
+    if request.builtin:
+        assignments = select(User.id).where(User.role == request.code)
+        before = _builtin_dict(request.code, role)
+        if codes == set(before["permissions"]):
+            raise HTTPException(422, "授权范围没有变化，请先调整页面或操作权限")
+    elif role:
         assignments = select(UserRole.user_id).where(UserRole.role_id == role.id)
+        before = {**_role_dict(role), "id": role.id}
+    else:
+        before = {}
+    if assignments is not None:
         members = list((await db.execute(assignments.with_for_update() if apply else assignments)).scalars())
         if request.remove and members:
             raise HTTPException(409, "该角色仍有成员，请先撤销成员授权")
         if actor.id in members:
             raise HTTPException(403, "不能修改自己持有的角色")
-    before = {**_role_dict(role), "id": role.id} if role else {}
     after = {} if request.remove else {
         "code": request.code, "name": request.name, "description": request.description,
         "permissions": sorted(codes), "version": request.version + 1,
@@ -186,7 +208,7 @@ async def _change_role(db: DbSession, actor: User, request: RoleChange, *, apply
         role.name, role.description = request.name, request.description
         role.permissions, role.version = after["permissions"], after["version"]
     else:
-        action = "role.create"
+        action = "role.update" if request.builtin else "role.create"
         db.add(CustomRole(**after))
     await audit(db, actor.id, action, target, before, after, request.reason)
     return await _commit(db)
@@ -211,6 +233,8 @@ async def _change_user(
     if before["authorization_version"] != request.authorization_version:
         raise HTTPException(409, "用户授权版本已变化，请刷新后重试")
     selected = set(request.roles)
+    if selected.intersection(BUILTIN_ROLES):
+        raise HTTPException(422, "内置角色不能作为附加角色")
     if not selected.issuperset(request.role_expirations):
         raise HTTPException(422, "有效期只能设置在选中的自定义角色上")
     expirations = {key: grants.expirations.get(key) for key in selected}
@@ -229,7 +253,13 @@ async def _change_user(
             raise HTTPException(422, "附加角色必须为已有自定义角色")
     # Build an unpersisted projection so preview never mutates the target or autoflushes it.
     projected = User(id=user_id, role=request.role, is_active=user.is_active)
-    future = Grants(projected, grants.revision + 1, request.actions_permission, custom, expirations)
+    policy = grants.policy if request.role == user.role else None
+    if request.role != user.role and request.role in EDITABLE_BUILTINS:
+        policy = (await db.execute(
+            select(CustomRole).where(CustomRole.code == request.role)
+            .with_for_update().execution_options(populate_existing=True)
+        )).scalar_one_or_none()
+    future = Grants(projected, grants.revision + 1, request.actions_permission, custom, expirations, policy=policy)
     after = {"role": request.role, **future.access()}
     target = f"user:{user_id}"
     result = _preview(request, actor.id, target, before, after, [user_id], apply=apply)

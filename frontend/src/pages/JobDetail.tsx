@@ -19,7 +19,7 @@ import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { useJobDetail } from '../hooks/useCI'
 import { useJobOwners } from '../hooks/useJobOwners'
-import { useCurrentUser } from '../hooks/useCurrentUser'
+import { usePermissions } from '../hooks/usePermissions'
 import { useJobFailureAnalysis, useFailureAnalysisReport, useAnalyzeFailedJob } from '../hooks/useFailureAnalysis'
 import { PROBLEM_CATEGORY_MAP, getAnalysisStatusInfo } from '../services/failureAnalysis'
 import { formatTimezone } from '../utils/timezone'
@@ -69,24 +69,26 @@ function JobDetail() {
     ? requestedReturn
     : null
 
+  const can = usePermissions()
+  const canReadOwners = can('config.ci.read')
+  const canReadReport = can('ci.failure.report')
+  const canAnalyze = canReadReport && can('ci.failure.analyze')
   const { data: job, isLoading, refetch } = useJobDetail(jobIdNum)
-  const { data: jobOwners } = useJobOwners()
-  const analysisQuery = useJobFailureAnalysis(jobIdNum)
+  const { data: jobOwners } = useJobOwners(undefined, canReadOwners)
+  const analysisQuery = useJobFailureAnalysis(canReadReport ? jobIdNum : null)
   const analysis = analysisQuery.data
   const reportQuery = useFailureAnalysisReport(
-    analysis?.analysis_status === 'completed' ? analysis?.id : null
+    canReadReport && analysis?.analysis_status === 'completed' ? analysis.id : null
   )
   const reportData = reportQuery.data
   const analyzeMutation = useAnalyzeFailedJob()
-  const { data: currentUser } = useCurrentUser()
-  const isAdmin = currentUser?.role === 'admin' || currentUser?.role === 'super_admin'
 
   const [showFullReport, setShowFullReport] = useState(false)
 
   const ownerInfo = jobOwners?.find(
     (o) => o.workflow_name === job?.workflow_name && o.job_name === job?.job_name
   )
-  const displayName = ownerInfo?.display_name
+  const displayName = canReadOwners ? ownerInfo?.display_name : undefined
 
   useEffect(() => {
     if (analyzeMutation.isSuccess && analyzeMutation.data) {
@@ -113,7 +115,7 @@ function JobDetail() {
   }
 
   const handleAnalyze = () => {
-    if (!isAdmin || !jobIdNum) return
+    if (!canAnalyze || !jobIdNum) return
     analyzeMutation.mutate({ jobId: jobIdNum, force: true })
   }
 
@@ -230,7 +232,7 @@ function JobDetail() {
         </Card>
       )}
 
-      {isFailed && (
+      {isFailed && canReadReport && (
         <Card
           title={
             <Space>
@@ -243,7 +245,7 @@ function JobDetail() {
           }
           style={{ marginBottom: 24 }}
           extra={
-            isAdmin && !analysisQuery.isLoading && !analysisQuery.isError && analysis?.analysis_status !== 'analyzing' ? (
+            canAnalyze && !analysisQuery.isLoading && !analysisQuery.isError && analysis?.analysis_status !== 'analyzing' ? (
               <Space>
                 <Button
                   icon={<RobotOutlined />}
@@ -264,7 +266,7 @@ function JobDetail() {
             <QueryFailure subject="分析记录" error={analysisQuery.error} retrying={analysisQuery.isFetching} onRetry={analysisQuery.refetch} />
           ) : !analysis ? (
             <Empty
-              description={analyzeMutation.isPending ? '正在提交分析任务…' : isAdmin ? '暂无分析记录' : '暂无分析结果（仅管理员可触发分析）'}
+              description={analyzeMutation.isPending ? '正在提交分析任务…' : '暂无分析记录'}
               image={Empty.PRESENTED_IMAGE_SIMPLE}
               style={{ padding: '48px 0', margin: 0 }}
             />
@@ -360,7 +362,7 @@ function JobDetail() {
                   message="分析失败"
                   description={
                     analysis.error_message
-                    || (isAdmin ? '请点击重新分析按钮重试' : '如需重新分析请联系管理员')
+                    || (canAnalyze ? '请点击重新分析按钮重试' : '如需重新分析，请联系有分析权限的成员')
                   }
                   type="error"
                   showIcon

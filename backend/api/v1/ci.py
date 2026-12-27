@@ -5706,10 +5706,17 @@ async def export_daily_failures(
     )
 
 
+def _require_failure_assignment(request: Request, current_user: CurrentUser) -> None:
+    if current_user.role not in ("admin", "super_admin"):
+        raise HTTPException(403, "只有运维管理员可以转派责任人")
+    require(request, "ci.failure.assign")
+
+
 @router.put("/daily-failures/{record_id}/status", response_model=DailyFailureJob)
 async def update_failure_status(
     record_id: int,
     update: DailyFailureUpdateRequest,
+    request: Request,
     current_user: CurrentUser,
     db: DbSession,
 ):
@@ -5730,8 +5737,8 @@ async def update_failure_status(
             )
 
     update_fields = update.model_fields_set
-    if "owner" in update_fields and current_user.role not in ("admin", "super_admin"):
-        raise HTTPException(403, "只有运维管理员可以转派责任人")
+    if "owner" in update_fields:
+        _require_failure_assignment(request, current_user)
     if not update_fields:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -5767,6 +5774,7 @@ async def update_failure_status(
 @router.put("/daily-failures/batch-status")
 async def batch_update_failure_status(
     update: DailyFailureBatchUpdateRequest,
+    request: Request,
     current_user: CurrentUser,
     db: DbSession,
     ids: list[int] = Query(..., description="要更新的每日失败记录 ID"),
@@ -5780,8 +5788,8 @@ async def batch_update_failure_status(
     if not update_fields:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="至少选择一个更新字段")
 
-    if "owner" in update_fields and current_user.role not in ("admin", "super_admin"):
-        raise HTTPException(403, "只有运维管理员可以转派责任人")
+    if "owner" in update_fields:
+        _require_failure_assignment(request, current_user)
     stmt = select(DailyFailureRecord).where(DailyFailureRecord.id.in_(ids)).with_for_update()
     result = await db.execute(stmt)
     records = result.scalars().all()

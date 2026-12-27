@@ -110,19 +110,22 @@ export default function WorkflowActionPermissions() {
                 <Table<Role> size="small" rowKey="code" pagination={pagination} scroll={{ x: 740 }}
                   dataSource={roles.filter((r) => match(`${r.name} ${r.code}`))}
                   columns={[
-                    { title: '角色', dataIndex: 'name', width: 192, render: (_, role) => (
+                    { title: '角色', dataIndex: 'name', width: 160, render: (_, role) => (
                       <Flex vertical style={{ overflowWrap: 'anywhere' }}>
                         <Typography.Text strong>{role.name}</Typography.Text>
                         <Typography.Text type="secondary">{role.code}</Typography.Text>
                       </Flex>
                     ) },
                     { title: '类型', width: 94, render: (_, role) => role.builtin ? <Tag>内置</Tag> : <Tag color="blue">自定义</Tag> },
-                    { title: '职责说明', render: (_, role) => role.description || (role.builtin ? '系统维护，不可编辑' : '—') },
+                    { title: '职责说明', render: (_, role) => !role.builtin ? role.description || '—' :
+                      role.code === 'super_admin' ? '系统维护，权限固定' : `所有${role.name}的默认页面与操作权限` },
                     { title: '权限', width: 94, render: (_, role) =>
                       <Button type="link" size="small" onClick={() => setView(role)}>{role.permissions.length} 项</Button> },
                     { title: '成员', width: 94, render: (_, role) =>
                       <Button type="link" size="small" onClick={() => switchTab('members', role.code)}>{role.user_count} 人</Button> },
-                    { title: '操作', width: 160, render: (_, role) => (
+                    { title: '操作', fixed: 'right', width: 132, render: (_, role) => (
+                      role.builtin && (role.code === 'admin' || role.code === 'user') ?
+                        <Button type="link" size="small" onClick={() => setEditor({ role })}>调整授权</Button> :
                       role.builtin ? <Button type="link" size="small" onClick={() => setView(role)}>查看权限</Button> :
                       <Flex gap={6} wrap>
                         <Tooltip title={ownRoles.includes(role.code) ? '不能修改自己持有的角色' : undefined}>

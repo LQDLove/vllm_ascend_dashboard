@@ -23,6 +23,14 @@ describe('role selection', () => {
     expect(changeSelection(catalog, [], key, true)).toEqual([])
   })
 
+  it('keeps operations grants when editing admin pages, never exposing protected permissions', () => {
+    expect(changeSelection(catalog, ['ops'], 'read', true, 'admin')).toEqual(['ops', 'read'])
+    expect(changeSelection(catalog, [], 'admin_only', true, 'admin')).toEqual(['admin_only', 'ops'])
+    expect(changeSelection(catalog, [], 'ops', true, 'user')).toEqual([])
+    expect(changeSelection(catalog, [], 'super', true, 'admin')).toEqual([])
+    expect(changeSelection(catalog, [], 'external', true, 'admin')).toEqual([])
+  })
+
   it('only attributes rights returned for this member, including multiple sources', () => {
     const roles: Role[] = ['admin', 'reviewer', 'unassigned'].map((code) => ({
       code, name: code, permissions: ['read', 'ops'], version: 1, builtin: code === 'admin', user_count: 1, description: '',

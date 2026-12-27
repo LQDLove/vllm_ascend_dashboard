@@ -1,14 +1,15 @@
 import dayjs from 'dayjs'
 import type { Member, Permission, Role } from '../../services/iam'
 
-export const canDelegate = (item: Permission) => item.level === 'O' || item.level === 'D'
+export const canDelegate = (item: Permission, baseRole?: string) =>
+  item.level === 'O' || item.level === 'D' || (baseRole === 'admin' && item.level === 'M')
 
 // Only add dependencies, never optional sibling operations. Removing a prerequisite
 // clears downstream actions so a hidden selection cannot become active later.
 export function changeSelection(
-  catalog: Permission[], selected: string[], code: string, checked: boolean,
+  catalog: Permission[], selected: string[], code: string, checked: boolean, baseRole?: string,
 ): string[] {
-  const allowed = new Map(catalog.filter(canDelegate).map((item) => [item.code, item]))
+  const allowed = new Map(catalog.filter((item) => canDelegate(item, baseRole)).map((item) => [item.code, item]))
   const chosen = new Set(selected.filter((item) => allowed.has(item)))
   function add(key: string) {
     const item = allowed.get(key)
