@@ -51,6 +51,17 @@ _CHIP_META: dict[str, dict[str, str]] = {
     "310P3": {"family": "310P", "variant": "310p3", "model": "Ascend 310P3"},
 }
 
+_ROW_META: dict[str, dict[str, str]] = {
+    "a2b1": {"family": "A2", "model": "Ascend 910B1"},
+    "a2b2": {"family": "A2", "model": "Ascend 910B2"},
+    "a2b3": {"family": "A2", "model": "Ascend 910B3"},
+    "a2b4": {"family": "A2", "model": "Ascend 910B4 / B4-1"},
+    "a3": {"family": "A3", "model": "Atlas 800I A3 (910C)"},
+    "a5-950pr": {"family": "A5", "model": "Ascend 950PR"},
+    "a5-950dt": {"family": "A5", "model": "Ascend 950DT"},
+    "310p3": {"family": "310P", "model": "Ascend 310P3"},
+}
+
 
 @lru_cache(maxsize=1)
 def load_inventory() -> dict[str, Any]:
@@ -95,6 +106,7 @@ def _build_stats(clusters: list[dict[str, Any]], routes: list[dict[str, Any]]) -
         "clusters": len(clusters),
         "nodes": sum(int(model.get("nodes") or 0) for cluster in clusters for model in (cluster.get("models") or [])),
         "cards": sum(int(model.get("cards") or 0) for cluster in clusters for model in (cluster.get("models") or [])),
+        "dies": sum(int(model.get("dies") or 0) for cluster in clusters for model in (cluster.get("models") or [])),
         "models": len(models),
         "projects": len(projects),
         "runners": sum(int(route.get("runner_count") or 0) for route in routes),
@@ -106,7 +118,13 @@ def build_inventory_matrix(clusters: list[dict[str, Any]]) -> dict[str, Any]:
 
     rows: list[dict[str, Any]] = []
     total_cells: dict[str, dict[str, Any]] = {
-        column["key"]: {"nodes": 0, "cards": 0, "karmada_member": False}
+        column["key"]: {
+            "nodes": 0,
+            "cards": 0,
+            "dies": 0,
+            "show_die": False,
+            "karmada_member": False,
+        }
         for column in _CHIP_COLUMNS
     }
 
@@ -116,13 +134,26 @@ def build_inventory_matrix(clusters: list[dict[str, Any]]) -> dict[str, Any]:
             key = model.get("chip_variant")
             if key not in total_cells:
                 continue
-            cell = cells.setdefault(key, {"nodes": 0, "cards": 0, "karmada_member": False})
+            cell = cells.setdefault(
+                key,
+                {
+                    "nodes": 0,
+                    "cards": 0,
+                    "dies": 0,
+                    "show_die": False,
+                    "karmada_member": False,
+                },
+            )
             cell["nodes"] += int(model.get("nodes") or 0)
             cell["cards"] += int(model.get("cards") or 0)
+            cell["dies"] += int(model.get("dies") or 0)
+            cell["show_die"] = cell["show_die"] or bool(model.get("show_die"))
             cell["karmada_member"] = cell["karmada_member"] or bool(model.get("karmada_member"))
             total = total_cells[key]
             total["nodes"] += int(model.get("nodes") or 0)
             total["cards"] += int(model.get("cards") or 0)
+            total["dies"] += int(model.get("dies") or 0)
+            total["show_die"] = total["show_die"] or bool(model.get("show_die"))
             total["karmada_member"] = total["karmada_member"] or bool(model.get("karmada_member"))
 
         rows.append(
@@ -133,6 +164,7 @@ def build_inventory_matrix(clusters: list[dict[str, Any]]) -> dict[str, Any]:
                 "cells": cells,
                 "total_nodes": sum(cell["nodes"] for cell in cells.values()),
                 "total_cards": sum(cell["cards"] for cell in cells.values()),
+                "total_dies": sum(cell["dies"] for cell in cells.values()),
             }
         )
 
@@ -143,6 +175,7 @@ def build_inventory_matrix(clusters: list[dict[str, Any]]) -> dict[str, Any]:
             "cells": total_cells,
             "total_nodes": sum(cell["nodes"] for cell in total_cells.values()),
             "total_cards": sum(cell["cards"] for cell in total_cells.values()),
+            "total_dies": sum(cell["dies"] for cell in total_cells.values()),
         },
     }
 
@@ -187,31 +220,60 @@ def _chip_variants(chip_types: list[str] | None) -> set[str]:
 
 
 def _available_for_route(route: dict[str, Any], clusters: list[dict[str, Any]]) -> dict[str, Any]:
+    targets = route.get("targets") or []
+    if targets:
+        available_clusters = [
+            {
+                "cluster_name": str(target.get("cluster") or ""),
+                "nodes": int(target.get("machines") or 0),
+                "cards": int(target.get("physical_cards") or 0),
+                "dies": int(target.get("dies") or 0),
+            }
+            for target in targets
+            if target.get("cluster")
+        ]
+        return {
+            **route,
+            "available_clusters": available_clusters,
+            "available_nodes": sum(item["nodes"] for item in available_clusters),
+            "available_cards": sum(item["cards"] for item in available_clusters),
+            "available_dies": sum(item["dies"] for item in available_clusters),
+        }
     targets = set(route.get("target_clusters") or [])
     variants = _chip_variants(route.get("chip_types"))
     available_clusters = []
     total_nodes = 0
     total_cards = 0
+    total_dies = 0
     for cluster in clusters:
         if cluster.get("cluster_name") not in targets:
             continue
         nodes = 0
         cards = 0
+        dies = 0
         for model in cluster.get("models") or []:
             if model.get("chip_variant") in variants:
                 nodes += int(model.get("nodes") or 0)
                 cards += int(model.get("cards") or 0)
+                dies += int(model.get("dies") or 0)
         if nodes or cards:
             available_clusters.append(
-                {"cluster_name": cluster.get("cluster_name"), "nodes": nodes, "cards": cards}
+                {
+                    "cluster_name": cluster.get("cluster_name"),
+                    "nodes": nodes,
+                    "cards": cards,
+                    "dies": dies,
+                }
             )
             total_nodes += nodes
             total_cards += cards
+            total_dies += dies
     return {
         **route,
         "available_clusters": available_clusters,
         "available_nodes": total_nodes,
         "available_cards": total_cards,
+        "available_dies": total_dies,
     }
 
 
@@ -254,37 +316,86 @@ def transform_upstream(payload: dict[str, Any]) -> dict[str, Any]:
     overview = payload.get("overview") or {}
     regions: dict[str, str] = overview.get("cluster_regions") or {}
     model_meta, cluster_meta = _existing_metadata()
+    rows = overview.get("rows") or []
 
-    active: set[tuple[str, str]] = set()
-    for row in overview.get("rows") or []:
+    # Prefer the published matrix: it carries physical cards, dies and the
+    # per-cluster federation selector result, which the raw inventory object
+    # does not distinguish (for example A3 reports 192 dies as "cards").
+    cells_by_cluster: dict[str, list[dict[str, Any]]] = {}
+    legacy_active: set[tuple[str, str]] = set()
+    for row in rows:
         row_chips = [str(chip) for chip in (row.get("chips") or [])]
         for cluster_name, cell in (row.get("clusters") or {}).items():
             if cell.get("active"):
-                active.update((str(cluster_name), chip) for chip in row_chips)
-
-    clusters: list[dict[str, Any]] = []
-    for cluster_name, chips in upstream_clusters.items():
-        previous_cluster = cluster_meta.get(cluster_name, {})
-        models = []
-        for chip_name, counts in (chips or {}).items():
-            meta = _CHIP_META.get(chip_name)
-            if not meta:
-                logger.warning("unknown chip %s in cluster %s; skip", chip_name, cluster_name)
+                legacy_active.update((str(cluster_name), chip) for chip in row_chips)
+    known_clusters: list[str] = list(overview.get("clusters") or [])
+    for cluster_name in upstream_clusters:
+        if cluster_name not in known_clusters:
+            known_clusters.append(cluster_name)
+    for row in rows:
+        key = str(row.get("key") or "")
+        meta = _ROW_META.get(key)
+        if meta is None:
+            logger.warning("unknown chip row %s in upstream inventory; skip", key)
+            continue
+        for cluster_name, cell in (row.get("clusters") or {}).items():
+            machines = int(cell.get("machines") or 0)
+            cards = int(cell.get("physical_cards") or 0)
+            dies = int(cell.get("dies") or 0)
+            if machines == 0 and cards == 0:
                 continue
-            previous_model = model_meta.get((cluster_name, meta["variant"]), {})
-            machines = max(int(counts.get("machines") or 1), 1)
-            models.append(
+            previous_model = model_meta.get((cluster_name, key), {})
+            cells_by_cluster.setdefault(str(cluster_name), []).append(
                 {
                     "model": previous_model.get("model") or meta["model"],
                     "architecture": previous_model.get("architecture") or "arm64",
                     "chip_family": meta["family"],
-                    "chip_variant": meta["variant"],
-                    "nodes": int(counts.get("machines") or 0),
-                    "cards_per_node": int(counts.get("cards") or 0) // machines,
-                    "cards": int(counts.get("cards") or 0),
-                    "karmada_member": (cluster_name, chip_name) in active,
+                    "chip_variant": key,
+                    "nodes": machines,
+                    "cards_per_node": cards // machines if machines else 0,
+                    "cards": cards,
+                    "dies": dies,
+                    "dies_per_node": dies // machines if machines and dies else 0,
+                    "show_die": bool(row.get("show_die") or dies > cards),
+                    "karmada_member": bool(cell.get("active")),
                 }
             )
+            if cluster_name not in known_clusters:
+                known_clusters.append(str(cluster_name))
+
+    if not cells_by_cluster:
+        # Backward-compatible fallback for an upstream snapshot that only has
+        # the raw inventory object (or an older matrix row without a key).
+        for cluster_name, chips in upstream_clusters.items():
+            for chip_name, counts in (chips or {}).items():
+                meta = _CHIP_META.get(chip_name)
+                if not meta:
+                    continue
+                machines = max(int(counts.get("machines") or 1), 1)
+                cards = int(counts.get("cards") or 0)
+                cells_by_cluster.setdefault(cluster_name, []).append(
+                    {
+                        "model": meta["model"],
+                        "architecture": "arm64",
+                        "chip_family": meta["family"],
+                        "chip_variant": meta["variant"],
+                        "nodes": int(counts.get("machines") or 0),
+                        "cards_per_node": cards // machines,
+                        "cards": cards,
+                        "dies": cards,
+                        "dies_per_node": cards // machines if machines else 0,
+                        "show_die": False,
+                        "karmada_member": (cluster_name, chip_name) in legacy_active,
+                    }
+                )
+
+    clusters: list[dict[str, Any]] = []
+    for cluster_name in known_clusters:
+        previous_cluster = cluster_meta.get(cluster_name, {})
+        models = sorted(
+            cells_by_cluster.get(cluster_name, []),
+            key=lambda item: (str(item.get("chip_family") or ""), str(item.get("chip_variant") or "")),
+        )
         clusters.append(
             {
                 "cluster_name": cluster_name,
@@ -297,13 +408,34 @@ def transform_upstream(payload: dict[str, Any]) -> dict[str, Any]:
     routes: list[dict[str, Any]] = []
     for repository, info in (payload.get("repos") or {}).items():
         for pool in (info or {}).get("pools") or []:
-            labels = pool.get("labels") or []
+            labels = [str(label) for label in (pool.get("labels") or []) if label]
+            aliases = [str(label) for label in (pool.get("aliases") or []) if label]
+            main_label = min(labels, key=len) if labels else _shortest_label(pool)
+            target_details = [
+                {
+                    "cluster": str(target.get("cluster")),
+                    "machines": int(target.get("machines") or 0),
+                    "physical_cards": int(target.get("physical_cards") or 0),
+                    "dies": int(target.get("dies") or 0),
+                    "show_die": bool(target.get("show_die")),
+                }
+                for target in (pool.get("targets") or [])
+                if target.get("cluster")
+            ]
             routes.append(
                 {
                     "repository": repository,
-                    "label": _shortest_label(pool),
-                    "scale_set_name": None,
-                    "target_clusters": [str(target.get("cluster")) for target in (pool.get("targets") or [])],
+                    "label": main_label,
+                    "scale_set_name": pool.get("scale_set_name") or None,
+                    "tag": pool.get("tag"),
+                    "federation": pool.get("federation"),
+                    "family_label": pool.get("family_label"),
+                    "labels": labels,
+                    "aliases": aliases,
+                    "missing_chips": [str(chip) for chip in (pool.get("missing_chips") or [])],
+                    "show_die": bool(pool.get("show_die")),
+                    "targets": target_details,
+                    "target_clusters": [target["cluster"] for target in target_details],
                     "chip_types": [str(chip) for chip in (pool.get("chips") or [])],
                     "runner_count": max(len(labels), 1),
                 }
@@ -319,7 +451,11 @@ def transform_upstream(payload: dict[str, Any]) -> dict[str, Any]:
 
 def _write_inventory(data: dict[str, Any]) -> None:
     temporary = _INVENTORY_PATH.with_suffix(".json.tmp")
-    temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    temporary.write_text(
+        json.dumps(data, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
     os.replace(temporary, _INVENTORY_PATH)
 
 

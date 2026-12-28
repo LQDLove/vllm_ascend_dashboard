@@ -202,6 +202,9 @@ class ClusterInventoryModel(BaseModel):
     nodes: int = 0
     cards_per_node: int = 0
     cards: int = 0
+    dies: int = 0
+    dies_per_node: int = 0
+    show_die: bool = False
     karmada_member: bool = False
 
 
@@ -231,6 +234,7 @@ class ClusterInventoryStats(BaseModel):
     clusters: int = 0
     nodes: int = 0
     cards: int = 0
+    dies: int = 0
     models: int = 0
     projects: int = 0
     runners: int = 0
@@ -245,6 +249,8 @@ class ClusterInventoryMatrixColumn(BaseModel):
 class ClusterInventoryMatrixCell(BaseModel):
     nodes: int = 0
     cards: int = 0
+    dies: int = 0
+    show_die: bool = False
     karmada_member: bool = False
 
 
@@ -255,6 +261,7 @@ class ClusterInventoryMatrixRow(BaseModel):
     cells: dict[str, ClusterInventoryMatrixCell] = Field(default_factory=dict)
     total_nodes: int = 0
     total_cards: int = 0
+    total_dies: int = 0
     live: ClusterInventoryLive | None = None
 
 
@@ -262,6 +269,7 @@ class ClusterInventoryMatrixTotals(BaseModel):
     cells: dict[str, ClusterInventoryMatrixCell] = Field(default_factory=dict)
     total_nodes: int = 0
     total_cards: int = 0
+    total_dies: int = 0
 
 
 class ClusterInventoryMatrix(BaseModel):
@@ -283,6 +291,15 @@ class ClusterInventoryRouteAvailable(BaseModel):
     cluster_name: str
     nodes: int = 0
     cards: int = 0
+    dies: int = 0
+
+
+class ClusterInventoryRouteTarget(BaseModel):
+    cluster: str
+    machines: int = 0
+    physical_cards: int = 0
+    dies: int = 0
+    show_die: bool = False
 
 
 class ClusterInventoryRoute(BaseModel):
@@ -292,9 +309,18 @@ class ClusterInventoryRoute(BaseModel):
     target_clusters: list[str] = Field(default_factory=list)
     chip_types: list[str] = Field(default_factory=list)
     runner_count: int = 0
+    tag: str | None = None
+    federation: str | None = None
+    family_label: str | None = None
+    labels: list[str] = Field(default_factory=list)
+    aliases: list[str] = Field(default_factory=list)
+    missing_chips: list[str] = Field(default_factory=list)
+    show_die: bool = False
+    targets: list[ClusterInventoryRouteTarget] = Field(default_factory=list)
     available_clusters: list[ClusterInventoryRouteAvailable] = Field(default_factory=list)
     available_nodes: int = 0
     available_cards: int = 0
+    available_dies: int = 0
 
 
 class ClusterInventoryRouteResponse(BaseModel):

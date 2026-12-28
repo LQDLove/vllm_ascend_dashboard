@@ -100,3 +100,17 @@ async def list_all_autoscaling_runner_sets(api_client: ApiClient):
         _request_timeout=30,
     )
     return response.get("items", [])
+
+
+async def list_namespaced_autoscaling_runner_sets(api_client: ApiClient, namespace: str):
+    """List ARC autoscaling runner sets in one namespace for RBAC fallback."""
+
+    api = CustomObjectsApi(api_client)
+    response = await api.list_namespaced_custom_object(
+        group="actions.github.com",
+        version="v1alpha1",
+        namespace=namespace,
+        plural="autoscalingrunnersets",
+        _request_timeout=30,
+    )
+    return response.get("items", [])

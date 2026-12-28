@@ -301,3 +301,52 @@ runner_alert_events(
 - 总览能看到空闲/忙碌/离线/排队数量。
 - 离线与队列积压能产生告警。
 - 原有资源看板、CI 看板功能不受影响。
+
+## 12. 采集与页面整改（当前实现）
+
+### 12.1 数据关联
+
+- `EphemeralRunner` 提供 ARC 阶段、GitHub Runner 名称、Job 归属与失败信息。
+- Runner Pod 按 `namespace/name` 与 `EphemeralRunner` 关联，补充调度节点、Pod 阶段、调度失败原因、Pod IP、Host IP 与启动时间。
+- `AutoscalingRunnerSet` 补充仓库、Runner Group、Runs-on 标签与 `minRunners` / `maxRunners`。
+- 当 ARC 对象缺少仓库信息时，使用 `cluster_inventory.json` 中的仓库路由与标签别名补全归属。
+
+### 12.2 状态口径
+
+- `busy`：已绑定 Job 且 Runner 正在运行。
+- `idle`：Runner 在线且当前没有 Job。
+- `pending`：Runner 或 Pod 仍在等待调度，展示调度原因、提示信息与等待时长。
+- `offline`：Runner 阶段为 `Failed` / `Outdated`，或 Pod 已失败。
+- `completed`：Runner 阶段为 `Succeeded`，不再计入离线。
+- `unknown`：字段不足或无法判断。
+
+### 12.3 采集稳定性
+
+- 同一时刻只执行一次采集，多个接口共享采集结果；默认缓存 15 秒，可通过 `RUNNER_COLLECTION_CACHE_SECONDS` 调整。
+- 单个集群采集超时由 `RUNNER_COLLECTION_TIMEOUT_SECONDS` 控制，默认 45 秒。集群之间并发采集，Runner、Pod 与 AutoscalingRunnerSet 读取也并发执行。
+- 集群失败后进入 60 秒退避窗口，避免每次页面刷新重复等待超时。退避时长可通过 `RUNNER_COLLECTION_FAILURE_COOLDOWN_SECONDS` 调整。
+- 每次成功采集写入 `runner_collection_snapshots`。集群临时超时或凭据失效时返回最近一次成功数据，并标注为 `stale`；没有历史快照时才标记为 `failed`。
+- Pod 或 AutoscalingRunnerSet 读取失败时返回 Runner 实例，并在集群健康信息中标记 `partial` 与对应字段警告。
+- 集群缺少 `EphemeralRunner` CRD 时按零个 Runner 处理，不视为采集失败。
+
+### 12.4 接口与任务
+
+- `/api/v1/runners/overview` 增加采集健康、排队资源池与资源池汇总。
+- `/api/v1/runners/instances` 支持 `pending` / `completed` 状态以及关键字、集群、仓库、标签筛选。
+- `/api/v1/runners/pools` 按仓库聚合实时 Scale Set，并展示配置范围、运行/空闲/等待数量、排队任务与目标集群。
+- `/api/v1/runners/jobs` 优先读取 `ci_npu_job_facts`，事实表尚未覆盖的排队或运行任务回退到 `ci_jobs` 的活跃记录。
+- `/api/v1/runners/capacity`、`alerts`、`trend`、`data-quality` 使用新的仓库归属与状态口径。
+- 新增 `POST /api/v1/runners/refresh`，由管理员触发强制采集并写入健康快照。
+- 每 5 分钟一次的调度快照改为使用新的采集结果，仓库统计不再依赖 Runner 当前 Job。
+
+### 12.5 数据库迁移
+
+迁移 `20261228_01_runner_collection_snapshots` 创建 `runner_collection_snapshots`，并为 `runner_health_snapshots` 增加 `pending` 与 `completed` 列。生产发布仍通过 `bash operations/production/migrate.sh` 执行。
+
+### 12.6 页面调整
+
+- 新增「采集状态」标签页，展示集群采集结果、最近成功时间、连续失败次数、错误/警告、立即采集与诊断样例导出。
+- 「Runner 实例」展示调度节点、Pod 阶段、等待调度原因、资源池、仓库与当前 Job，并支持打开详情抽屉查看当前 Job 和历史任务。
+- 「资源池」支持展开查看仓库下的实时 Scale Set，点击仓库或按钮可跳转到对应 Runner 实例。
+- 「队列与任务」展示目标标签、可路由集群、芯片与等待时长。
+- 「资源拓扑」按上游最新快照展示物理卡数与 die 数，补充仓库链接、标签/别名数量、目标集群详情和集群详情抽屉；集群详情可直接跳转到筛选后的 Runner 实例。

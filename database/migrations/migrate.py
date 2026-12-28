@@ -97,6 +97,7 @@ from database.migrations.resource_dashboard_inventory_alias import (
 )
 from database.migrations.resource_pod_timeline import run as migrate_resource_pod_timeline
 from database.migrations.runner_health_snapshots import run as migrate_runner_health_snapshots
+from database.migrations.runner_collection_snapshots import run as migrate_runner_collection_snapshots
 from database.migrations.service_permissions import run as migrate_service_permissions
 from database.migrations.task_queue import run as migrate_phase_a
 from database.migrations.contributor_board import run as migrate_contributor_board
@@ -226,6 +227,7 @@ async def migrate() -> None:
     await migrate_resource_pod_timeline()
     await migrate_resource_dashboard_inventory_alias()
     await migrate_runner_health_snapshots()
+    await migrate_runner_collection_snapshots()
     await migrate_ci_npu_facts()
     await migrate_ci_npu_queue_snapshots()
     await migrate_ci_npu_queue_snapshot_physical_running()
