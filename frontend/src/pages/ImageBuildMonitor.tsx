@@ -1786,8 +1786,8 @@ export default function ImageBuildMonitor() {
         title: 'Workflow',
         key: 'workflow',
         render: (_, r) => (
-          <div>
-            <Space size={6} wrap>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0, maxWidth: 360 }}>
+            <Space size={6} wrap style={{ display: 'flex' }}>
               <span style={{ fontWeight: 600 }}>{r.workflow_name}</span>
               {r.target_kind === 'build' ? (
                 <Tag color="blue">镜像构建</Tag>
@@ -1797,7 +1797,20 @@ export default function ImageBuildMonitor() {
                 </Tag>
               )}
             </Space>
-            <Text type="secondary" style={{ fontSize: 12 }}>{r.workflow_path}</Text>
+            <Tooltip title={r.workflow_path}>
+              <Text
+                type="secondary"
+                style={{
+                  display: 'block',
+                  fontSize: 12,
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+              >
+                {r.workflow_path}
+              </Text>
+            </Tooltip>
           </div>
         ),
       },
