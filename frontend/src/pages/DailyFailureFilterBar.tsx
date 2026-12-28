@@ -123,7 +123,7 @@ export function DailyFailureFilterBar({
   )
 
   return (
-    <Card className="ci-filter-card" bordered={false}>
+    <Card className="ci-filter-card" variant="borderless">
       <CIDateRefreshBar
         startDate={dateRange?.[0] ?? null}
         endDate={dateRange?.[1] ?? null}

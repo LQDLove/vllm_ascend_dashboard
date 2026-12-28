@@ -32,6 +32,9 @@ from api.v1 import (
     ci,
     code_metrics,
     commit_analysis,
+    community_ci,
+    community_project,
+    community_quality,
     contributor_board,
     contributor_scoring,
     daily_pipeline,
@@ -544,6 +547,8 @@ def create_app() -> FastAPI:
     app.include_router(auth.router, prefix="/api/v1/auth", tags=["认证"])
     app.include_router(iam.router, prefix="/api/v1/iam", tags=["权限与授权"])
     app.include_router(ci.router, prefix="/api/v1/ci", tags=["CI 数据"])
+    for community in (community_ci, community_project, community_quality):
+        app.include_router(community.router, prefix="/api/v1/community", tags=["社区只读"])
     app.include_router(image_build.router, prefix="/api/v1/image-build", tags=["镜像构建"])
     app.include_router(
         image_build_monitor.router,

@@ -1,0 +1,14 @@
+{
+  "/project": {"permission":"project.summary","source":"project","title":"项目动态"},
+  "/pr-pipeline": {"permission":"pr.summary","source":"pull-requests","title":"PR 流水线"},
+  "/ci/daily-report": {"permission":"ci.report.summary","source":"ci-report","title":"综合报告"},
+  "/ci/nightly-cases": {"permission":"ci.nightly.summary","source":"ci-nightly","title":"Nightly 用例"},
+  "/ci/workflow-status": {"permission":"ci.workflow.summary","source":"ci-workflows","title":"Workflow 状态"},
+  "/daily-pipeline/cases": {"permission":"daily.case.summary","source":"daily-cases","title":"Daily 用例"},
+  "/contributor-board": {"permission":"contributor.summary","source":"contributors","title":"贡献者分析"},
+  "/test-board": {"permission":"test.summary","source":"tests","title":"测试质量"},
+  "/models": {"permission":"model.summary","source":"models","title":"模型验证"},
+  "/upstream-test": {"permission":"upstream.summary","source":"upstream-tests","title":"上游测试"},
+  "/issue-board": {"permission":"issue.summary","source":"issues","title":"Issue 看板"},
+  "/code-metrics": {"permission":"code.summary","source":"code-health","title":"代码健康"}
+}

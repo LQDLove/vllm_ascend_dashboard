@@ -1,6 +1,8 @@
 import type { DateFilterMode } from '../components/workflowDateRanges'
-import type { DailyFailureJob } from '../services/ci'
+import type { UserResponse } from '../services/auth'
+import type { DailyFailureJob, DailyFailureUpdateRequest } from '../services/ci'
 import type { FailureAnalysis } from '../services/failureAnalysis'
+import type { Can } from '../utils/routeAccess'
 import { buildXlsxBlob, type XlsxCell, type XlsxMerge } from '../utils/xlsxExport'
 
 export interface FailureTrackingFilters {
@@ -15,6 +17,28 @@ export interface FailureTrackingFilters {
 }
 
 export type DailyFailureRow = DailyFailureJob & { _date: string; _ai_analysis_url?: string }
+
+export function canEditDailyFailure(
+  can: Can,
+  user: Pick<UserResponse, 'role' | 'username'> | undefined,
+  job: Pick<DailyFailureJob, 'owner'>,
+): boolean {
+  if (!user || !can('ci.failure.read') || !can('ci.failure.update')) return false
+  return can('ci.failure.update_all') || user.role === 'admin' || user.role === 'super_admin'
+    || (!!job.owner && job.owner === user.username)
+}
+
+// Multiple people can work on a failure. Do not overwrite fields they changed while the modal was open.
+export function changedFailureFields(job: DailyFailureJob, draft: DailyFailureUpdateRequest): DailyFailureUpdateRequest {
+  return Object.fromEntries(Object.entries(draft).filter(([key, value]) => {
+    const previous = job[key as keyof DailyFailureUpdateRequest]
+    if (key === 'problem_category') return value !== formatProblemCategories(parseProblemCategories(job.problem_category))
+    if ((key === 'processing_time' || key === 'closure_time') && previous && value) {
+      return Date.parse(String(previous)) !== Date.parse(String(value))
+    }
+    return (previous ?? null) !== value
+  }))
+}
 
 export type FailureDetailFilter = {
   title: string
@@ -54,7 +78,6 @@ export interface PageRowSpans {
 }
 
 export interface InlineRowUpdates {
-  progress?: string
   problem_description?: string
   is_ci_issue?: boolean | null
   problem_category?: string | null

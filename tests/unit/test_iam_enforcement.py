@@ -27,7 +27,6 @@ def test_every_registered_api_has_an_explicit_policy():
     methods = {"get", "post", "patch", "put", "delete", "head", "options"}
     actual = {f"{m.upper()} {path}" for path, spec in paths.items() for m in spec if m in methods}
     assert actual == set(ROUTE_PERMISSIONS)
-    assert not builtin_permissions("user")
     assert not builtin_permissions("invalid")
     for code, rule in PERMISSIONS.items():
         if rule["level"] in {"O", "D"}:
@@ -35,6 +34,40 @@ def test_every_registered_api_has_an_explicit_policy():
     assert "iam.role.assign" not in builtin_permissions("admin")
     assert "iam.user.reset" not in builtin_permissions("admin")
     assert "ci.failure.analyze" not in builtin_permissions("admin")
+
+
+def test_member_defaults_allow_only_public_summaries_and_single_failure_edits():
+    frontend = Path(__file__).resolve().parents[2] / "frontend/src"
+    menus = json.loads((frontend / "permissions.json").read_text("utf-8"))
+    summaries = json.loads((frontend / "communityPages.json").read_text("utf-8"))
+    assert set(summaries) == {
+        "/project", "/pr-pipeline", "/ci/daily-report", "/ci/nightly-cases", "/ci/workflow-status",
+        "/daily-pipeline/cases", "/contributor-board", "/test-board", "/models", "/upstream-test",
+        "/issue-board", "/code-metrics",
+    }
+    member = builtin_permissions("user")
+    summary_routes = {}
+    for path, page in summaries.items():
+        code = page["permission"]
+        assert code == menus[path].removesuffix(".read") + ".summary"
+        assert PERMISSIONS[code]["level"] == "D" and REQUIRED[code] == {code}
+        summary_routes[f"GET /api/v1/community/{page['source']}"] = code
+    assert len(summary_routes) == len(summaries)
+    assert summary_routes.items() <= ROUTE_PERMISSIONS.items()
+    assert member == {
+        "home.read", "daily.overview.read", "ci.failure.read", "ci.failure.update", "ci.failure.update_all",
+        *summary_routes.values(),
+    }
+    assert all(guard.allows(member, code) for code in member)
+    assert {route for route, code in ROUTE_PERMISSIONS.items() if code in member} == {
+        *summary_routes,
+        "GET /api/v1/daily-pipeline/overview",
+        "GET /api/v1/ci/daily-failures",
+        "GET /api/v1/ci/daily-failures/paginated",
+        "PUT /api/v1/ci/daily-failures/{record_id}/status",
+    }
+    assert not guard.allows(member - {"ci.failure.read"}, "ci.failure.update_all")
+    assert not guard.allows(member - {"ci.failure.update"}, "ci.failure.update_all")
 
 
 def test_business_routes_reject_anonymous_and_zero_permissions(monkeypatch):
@@ -51,7 +84,12 @@ def test_business_routes_reject_anonymous_and_zero_permissions(monkeypatch):
         reply = client.get(path, headers=headers)
         assert reply.status_code == 403, path
         assert "尚未登记" not in reply.text
-    access["permissions"] = ["ci.failure.read"]
+    for route in ROUTE_PERMISSIONS:
+        if route.startswith("GET /api/v1/community/"):
+            assert client.get(route.split()[1], headers=headers).status_code == 403
+    access["permissions"] = sorted(builtin_permissions("user"))
+    for path in ["/api/v1/ci/runs", "/api/v1/ci/workflow-watch-config", "/api/v1/iam/users"]:
+        assert client.get(path, headers=headers).status_code == 403
     assert client.post("/api/v1/ci/failure-analysis/analyze/13", headers=headers).status_code == 403
     assert client.get("/api/v1/ci/daily-failures/export", headers=headers).status_code == 403
     access["permissions"] = ["ci.workflow.watch_view"]

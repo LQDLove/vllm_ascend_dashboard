@@ -16,6 +16,7 @@ import {
 import {
   CloseCircleOutlined,
   DeleteOutlined,
+  EditOutlined,
   ExclamationCircleOutlined,
   GithubOutlined,
   LoadingOutlined,
@@ -346,6 +347,7 @@ export function buildJobColumns(
   onAnalyzeRow: (record: DailyFailureRow) => void,
   onCancelRow: (record: DailyFailureRow) => void,
   onOpenAnalysis: (record: DailyFailureRow) => void,
+  onEditRow: (record: DailyFailureRow) => void,
   onDeleteRow: (record: DailyFailureRow) => void,
   onUpdateProgress: (record: DailyFailureRow, progress: string) => void,
   onUpdateField: (record: DailyFailureRow, patch: InlineRowUpdates) => void,
@@ -354,6 +356,9 @@ export function buildJobColumns(
   canSelect: boolean,
 ) {
   const isCompactViewport = isCompactTableViewport()
+  const actionCount = [
+    can('ci.failure.update'), can('ci.failure.delete'), can('ci.failure.analyze') || can('ci.failure.cancel'),
+  ].filter(Boolean).length
   const groupCellProps = (
     span: number,
     ids: number[],
@@ -716,7 +721,7 @@ export function buildJobColumns(
     {
       title: '操作',
       key: 'actions',
-      width: 148,
+      width: 16 + actionCount * 72,
       fixed: 'right' as const,
       render: (_: unknown, record: DailyFailureRow) => {
         const analysis = record.job_id ? analysisByJobId.get(record.job_id) : undefined
@@ -725,6 +730,20 @@ export function buildJobColumns(
         const isCancelling = Boolean(record.job_id && cancellingJobIds.has(record.job_id))
         return (
           <Space size={4}>
+            {canUpdate(record) && (
+              <Button
+                type="link"
+                size="small"
+                icon={<EditOutlined />}
+                style={{ paddingInline: 4 }}
+                onClick={(event) => {
+                  event.stopPropagation()
+                  onEditRow(record)
+                }}
+              >
+                编辑
+              </Button>
+            )}
             {can('ci.failure.delete') ? (
               <Popconfirm
                 title="确认删除这条失败记录？"

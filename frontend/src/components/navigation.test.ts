@@ -15,7 +15,7 @@ import {
 
 describe('workspace navigation', () => {
   const all = () => true
-  const partial = (code: string) => !['iam.user.read', 'system.read', 'contributor.read'].includes(code)
+  const partial = (code: string) => !['iam.user.read', 'system.read', 'contributor.read', 'contributor.summary'].includes(code)
   const standard = permissionCheck(['project.read', 'ci.workflow.read'])
   const current = { pathname: '/admin/system', search: '?panel=info', hash: '#sync' }
 

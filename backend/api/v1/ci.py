@@ -5720,7 +5720,7 @@ async def update_failure_status(
     current_user: CurrentUser,
     db: DbSession,
 ):
-    """更新失败记录的责任人、处理状态和处理信息（责任人 + 管理员可操作）"""
+    """单条更新处理信息。非本人负责的记录需额外授权，转派权限独立校验。"""
     stmt = select(DailyFailureRecord).where(DailyFailureRecord.id == record_id).with_for_update()
     result = await db.execute(stmt)
     rec = result.scalar_one_or_none()
@@ -5728,13 +5728,10 @@ async def update_failure_status(
     if not rec:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="记录不存在")
 
-    # 权限检查：责任人 或 admin/super_admin
-    if current_user.role not in ("admin", "super_admin"):
-        if not rec.owner or rec.owner != current_user.username:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="只有责任人、管理员或超级管理员可以更新处理状态",
-            )
+    if current_user.role not in ("admin", "super_admin") and (
+        not rec.owner or rec.owner != current_user.username
+    ):
+        require(request, "ci.failure.update_all")
 
     update_fields = update.model_fields_set
     if "owner" in update_fields:
