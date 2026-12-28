@@ -2,13 +2,30 @@
 
 from __future__ import annotations
 
-import asyncio
-import logging
-import signal
 import sys
 from pathlib import Path
 from tempfile import gettempdir
 from time import monotonic, time
+
+HEARTBEAT_MAX_AGE = 45
+HEARTBEAT_PATH = Path(gettempdir()) / "image-build-scheduler.heartbeat"
+
+
+def is_healthy() -> bool:
+    try:
+        return time() - HEARTBEAT_PATH.stat().st_mtime <= HEARTBEAT_MAX_AGE
+    except FileNotFoundError:
+        return False
+
+
+# Docker starts a fresh process for every probe. Check the lease heartbeat
+# before loading the database, workflow clients and collection dependencies.
+if __name__ == "__main__" and sys.argv[1:] == ["--healthcheck"]:
+    sys.exit(0 if is_healthy() else 1)
+
+import asyncio
+import logging
+import signal
 
 from sqlalchemy import select
 
@@ -31,8 +48,6 @@ LEASE_RENEW_INTERVAL = 10
 LEASE_REQUEST_TIMEOUT = 5
 SCHEDULE_POLL_INTERVAL = 10
 SCHEDULE_READ_TIMEOUT = 5
-HEARTBEAT_MAX_AGE = 45
-HEARTBEAT_PATH = Path(gettempdir()) / "image-build-scheduler.heartbeat"
 
 logger = logging.getLogger(__name__)
 
@@ -122,13 +137,6 @@ async def run_scheduler(stop: asyncio.Event) -> None:
             logger.exception("Could not release the image build scheduler lease")
 
 
-def is_healthy() -> bool:
-    try:
-        return time() - HEARTBEAT_PATH.stat().st_mtime <= HEARTBEAT_MAX_AGE
-    except FileNotFoundError:
-        return False
-
-
 async def main() -> None:
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -147,7 +155,5 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--healthcheck"]:
-        sys.exit(0 if is_healthy() else 1)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     asyncio.run(main())

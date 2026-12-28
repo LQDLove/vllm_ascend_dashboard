@@ -1,10 +1,35 @@
 import asyncio
+import os
+import subprocess
+import sys
+from pathlib import Path
+from time import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
 from image_build import scheduler
+
+
+@pytest.mark.parametrize(("age", "expected"), [(None, 1), (10, 0), (60, 1)])
+def test_scheduler_healthcheck_only_needs_heartbeat(tmp_path, age, expected):
+    if age is not None:
+        heartbeat = tmp_path / scheduler.HEARTBEAT_PATH.name
+        heartbeat.touch()
+        timestamp = time() - age
+        os.utime(heartbeat, (timestamp, timestamp))
+
+    # -S omits site packages, so importing SQLAlchemy or the collectors fails.
+    result = subprocess.run(
+        [sys.executable, "-S", "-m", "image_build.scheduler", "--healthcheck"],
+        cwd=Path(scheduler.__file__).resolve().parents[1],
+        env={**os.environ, "PYTHONPATH": "", "TMPDIR": str(tmp_path)},
+        capture_output=True,
+        timeout=5,
+    )
+    assert result.returncode == expected, result.stderr
+    assert not result.stderr
 
 
 @pytest.mark.asyncio
