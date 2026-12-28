@@ -704,6 +704,62 @@
   margin-block-end: 16px;
 }
 
+/* Batch import preview modal */
+.ant-modal.um-import-modal .ant-modal-body {
+  max-height: calc(100dvh - 190px);
+}
+
+.um-import-table {
+  container-type: inline-size;
+  inline-size: 100%;
+  min-inline-size: 0;
+}
+
+.um-import-table .ant-table-wrapper,
+.um-import-table .ant-table,
+.um-import-table .ant-table-container,
+.um-import-table .ant-table-content {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.um-import-username {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-inline-size: 0;
+}
+
+.um-import-username .ant-typography {
+  overflow-wrap: anywhere;
+}
+
+.um-import-username__source {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+
+.um-import-status {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-inline-size: 0;
+}
+
+.um-import-status .um-import-status__tag {
+  flex: none;
+  margin-inline-end: 0;
+}
+
+.um-import-status__detail {
+  min-inline-size: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 22px;
+  overflow-wrap: anywhere;
+}
+
 /* Scoped container query adaptations */
 @container ws-scope (max-width: 760px) {
   .um-search-input {
