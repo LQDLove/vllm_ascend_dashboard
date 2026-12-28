@@ -1722,13 +1722,45 @@ class RunnerHealthSnapshot(Base):
     live_total = Column(Integer, nullable=False, default=0)
     idle = Column(Integer, nullable=False, default=0)
     busy = Column(Integer, nullable=False, default=0)
+    pending = Column(Integer, nullable=False, default=0)
     offline = Column(Integer, nullable=False, default=0)
+    completed = Column(Integer, nullable=False, default=0)
     unknown = Column(Integer, nullable=False, default=0)
     queued_jobs = Column(Integer, nullable=False, default=0)
     utilization = Column(Float, nullable=False, default=0)
 
     __table_args__ = (
         Index("ix_runner_health_repo_captured", "repository", "captured_at"),
+    )
+
+
+class RunnerCollectionSnapshot(Base):
+    """Last successful per-cluster runner collection payload.
+
+    One row per configured Kubernetes cluster. The payload contains normalized
+    runner instances and scale sets so a temporary Kubernetes API timeout can
+    degrade to the last known topology instead of blanking the whole view.
+    """
+
+    __tablename__ = "runner_collection_snapshots"
+
+    cluster_id = Column(
+        Integer,
+        ForeignKey("kubernetes_cluster_configs.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    cluster_name = Column(String(100), nullable=False)
+    last_attempt_at = Column(TIMESTAMP, nullable=True)
+    last_success_at = Column(TIMESTAMP, nullable=True)
+    duration_ms = Column(Integer, nullable=False, default=0)
+    consecutive_failures = Column(Integer, nullable=False, default=0)
+    last_error = Column(Text, nullable=True)
+    payload = Column(JSON, nullable=True)
+    updated_at = Column(
+        TIMESTAMP,
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
     )
 
 

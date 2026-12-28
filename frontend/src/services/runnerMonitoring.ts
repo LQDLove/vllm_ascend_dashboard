@@ -1,5 +1,20 @@
 import api from './api'
 
+export interface RunnerClusterHealth {
+  cluster_name: string
+  status: 'ok' | 'partial' | 'stale' | 'failed' | string
+  live: boolean
+  stale: boolean
+  instance_count: number
+  pool_count: number
+  last_attempt_at?: string | null
+  last_success_at?: string | null
+  duration_ms: number
+  consecutive_failures: number
+  error?: string | null
+  warnings: string[]
+}
+
 export interface RunnerCurrentJob {
   job_id?: number | null
   run_id?: number | null
@@ -7,21 +22,47 @@ export interface RunnerCurrentJob {
   workflow_name?: string | null
   job_name?: string | null
   job_url?: string | null
+  run_url?: string | null
   started_at?: string | null
 }
 
 export interface RunnerInstance {
   runner_id: string
   runner_name: string
+  runner_resource_name?: string | null
+  pool_id?: string | null
   pool_name?: string | null
+  scale_set_name?: string | null
+  repository?: string | null
+  runner_group?: string | null
   cluster_name: string
   namespace?: string | null
-  status: 'idle' | 'busy' | 'offline' | 'unknown' | string
+  status: 'idle' | 'busy' | 'pending' | 'offline' | 'completed' | 'unknown' | string
+  queue_state?: string | null
+  phase?: string | null
+  ready?: boolean
+  reason?: string | null
+  message?: string | null
   pod_name?: string | null
+  pod_phase?: string | null
+  pod_reason?: string | null
+  pod_message?: string | null
+  pod_ip?: string | null
+  host_ip?: string | null
   node_name?: string | null
+  node_selector?: Record<string, string>
+  scheduling_reason?: string | null
+  scheduling_message?: string | null
+  pod_started_at?: string | null
+  pod_created_at?: string | null
+  scheduled_at?: string | null
+  pod_ready?: boolean
+  container_waiting_reasons?: string[]
   runner_labels: string[]
   current_job?: RunnerCurrentJob | null
+  pending_seconds?: number | null
   last_seen_at?: string | null
+  observed_at?: string | null
   created_at?: string | null
 }
 
@@ -29,7 +70,8 @@ export interface RunnerInstanceListResponse {
   generated_at: string
   instances: RunnerInstance[]
   totals: Record<string, number>
-  errors: Array<{ cluster_name: string; error: string }>
+  errors: Array<Record<string, unknown> & { cluster_name: string; error: string }>
+  cluster_health: RunnerClusterHealth[]
 }
 
 export interface RunnerJob {
@@ -51,6 +93,8 @@ export interface RunnerJob {
   duration_seconds?: number | null
   job_url?: string | null
   detail_url?: string | null
+  target_clusters?: string[]
+  chip_types?: string[]
 }
 
 export interface RunnerInstanceFilters {
@@ -58,6 +102,7 @@ export interface RunnerInstanceFilters {
   cluster?: string
   repository?: string
   label?: string
+  q?: string
 }
 
 export const listRunnerInstances = async (filters: RunnerInstanceFilters = {}) => {
@@ -75,14 +120,17 @@ export const listRunnerJobs = async (runnerName: string, limit = 20) => {
   return response.data
 }
 
-
 export interface RunnerGroupSummary {
   name: string
   total: number
+  active: number
   idle: number
   busy: number
+  pending: number
   offline: number
+  completed: number
   unknown: number
+  queued_jobs: number
   utilization: number
 }
 
@@ -92,14 +140,15 @@ export interface RunnerOverviewResponse {
   by_cluster: RunnerGroupSummary[]
   by_pool: RunnerGroupSummary[]
   top_busy_pools: RunnerGroupSummary[]
-  errors: Array<{ cluster_name: string; error: string }>
+  top_queue_pools: RunnerGroupSummary[]
+  errors: Array<Record<string, unknown> & { cluster_name: string; error: string }>
+  cluster_health: RunnerClusterHealth[]
 }
 
 export const getRunnerOverview = async () => {
   const response = await api.get<RunnerOverviewResponse>('/runners/overview')
   return response.data
 }
-
 
 export interface RunnerJobFilters {
   status?: string
@@ -110,37 +159,66 @@ export interface RunnerJobFilters {
 
 export const listRunnerJobFeed = async (filters: RunnerJobFilters = {}) => {
   const response = await api.get<RunnerJob[]>('/runners/jobs', {
-    params: Object.fromEntries(Object.entries(filters).filter(([, value]) => value !== undefined && value !== '')),
+    params: Object.fromEntries(
+      Object.entries(filters).filter(([, value]) => value !== undefined && value !== ''),
+    ),
   })
   return response.data
 }
 
+export interface RunnerScaleSetSummary {
+  pool_id: string
+  pool_name: string
+  scale_set_name?: string | null
+  cluster_name: string
+  namespace?: string | null
+  phase?: string | null
+  repository?: string | null
+  runner_group?: string | null
+  labels: string[]
+  min_runners: number
+  max_runners: number
+  total: number
+  active: number
+  idle: number
+  busy: number
+  pending: number
+  offline: number
+  completed: number
+  unknown: number
+  utilization: number
+}
 
 export interface RunnerRepositoryPool {
   repository: string
   routes: number
   configured_runners: number
+  configured_min: number
   target_clusters: string[]
   chip_types: string[]
   live_total: number
+  active: number
   idle: number
   busy: number
+  pending: number
   offline: number
+  completed: number
   unknown: number
+  queued_jobs: number
   utilization: number
+  scale_sets: RunnerScaleSetSummary[]
 }
 
 export interface RunnerPoolListResponse {
   generated_at: string
   pools: RunnerRepositoryPool[]
-  errors: Array<{ cluster_name: string; error: string }>
+  errors: Array<Record<string, unknown> & { cluster_name: string; error: string }>
 }
 
 export const getRunnerPools = async () => {
   const response = await api.get<RunnerPoolListResponse>('/runners/pools')
   return response.data
 }
-
 
 export interface RunnerAlert {
   id: string
@@ -153,6 +231,7 @@ export interface RunnerAlert {
   pool?: string | null
   count: number
   action_url?: string | null
+  last_success_at?: string | null
 }
 
 export interface RunnerAlertResponse {
@@ -166,13 +245,14 @@ export const getRunnerAlerts = async () => {
   return response.data
 }
 
-
 export interface RunnerTrendPoint {
   captured_at: string
   live_total: number
   idle: number
   busy: number
+  pending: number
   offline: number
+  completed: number
   unknown: number
   queued_jobs: number
   utilization: number
@@ -190,14 +270,16 @@ export const getRunnerTrend = async (hours = 24) => {
   return response.data
 }
 
-
 export interface RunnerCapacityItem {
   repository: string
   configured_runners: number
   live_total: number
+  active: number
   idle: number
   busy: number
+  pending: number
   offline: number
+  completed: number
   unknown: number
   queued_jobs: number
   utilization: number
@@ -216,30 +298,42 @@ export const getRunnerCapacity = async () => {
   return response.data
 }
 
-
 export const getRunnerCrdSample = async () => {
   const response = await api.get('/runners/diagnostics/crd-sample')
   return response.data
 }
-
 
 export interface RunnerDataQualityResponse {
   generated_at: string
   clusters_total: number
   clusters_ok: number
   clusters_failed: number
+  stale_clusters: number
+  failed_clusters: number
   runners_total: number
   runner_name_rate: number
   status_known_rate: number
   pool_name_rate: number
   node_name_rate: number
+  repository_rate: number
   current_job_rate: number
   job_link_rate: number
   repository_match_rate: number
-  errors: Array<{ cluster_name: string; error: string }>
+  cluster_health: RunnerClusterHealth[]
+  errors: Array<Record<string, unknown> & { cluster_name: string; error: string }>
 }
 
 export const getRunnerDataQuality = async () => {
   const response = await api.get<RunnerDataQualityResponse>('/runners/data-quality')
+  return response.data
+}
+
+export const refreshRunnerCollection = async () => {
+  const response = await api.post<{
+    captured_at: string
+    repositories: number
+    errors: Array<Record<string, unknown>>
+    clusters: RunnerClusterHealth[]
+  }>('/runners/refresh')
   return response.data
 }

@@ -6,6 +6,13 @@ from image_build_monitor.analysis_service import (
     build_analysis_prompt,
     parse_image_build_output,
 )
+from image_build_monitor.registry_sources import (
+    BLUE_SWR_REPO,
+    GREEN_HARBOR_REPO,
+    build_image_sources,
+    filter_smoke_binding,
+    serialize_image_for_view,
+)
 from image_build_monitor.service import (
     _as_utc,
     _image_binding_for_target,
@@ -13,6 +20,7 @@ from image_build_monitor.service import (
     _infer_target_kind,
     _is_scheduled_smoke_run,
     _local_date,
+    _looks_like_presmoke_run,
     _normalize_emails,
     _previous_fire_time,
     _stable_image_tag,
@@ -174,3 +182,64 @@ def test_image_binding_resolves_stable_tag_and_digest():
         "registry/base_image/ascend-ci/vllm-ascend:nightly-ci-main-a3"
     )
     assert binding["image_digest"] == "sha256:" + "b" * 64
+
+
+def test_image_sources_filter_internal_registries_and_add_public_mirrors():
+    image = {
+        "chip": "A3",
+        "os": "Ubuntu",
+        "layer": "Nightly",
+        "tag": "nightly-ci-main-a3-cann9.1.0-20261227-r123",
+        "stable_tag": "nightly-ci-main-a3",
+        "repositories": [
+            BLUE_SWR_REPO,
+            "swr.cn-north-12.myhuaweicloud.com/atlas_inference/vllm-ascend",
+        ],
+        "digest": "sha256:" + "c" * 64,
+    }
+    public = build_image_sources(image, include_internal=False)
+    assert [item["key"] for item in public] == ["quay", "daocloud", "nju"]
+    assert all(item["visibility"] == "public" for item in public)
+    assert all("swr." not in item["address"] for item in public)
+    assert all("harbor." not in item["address"] for item in public)
+
+    internal = build_image_sources(image, include_internal=True)
+    by_key = {item["key"]: item for item in internal}
+    assert set(by_key) == {
+        "blue_swr",
+        "green_harbor",
+        "atlas_swr",
+        "quay",
+        "daocloud",
+        "nju",
+    }
+    assert by_key["green_harbor"]["address"] == (
+        f"{GREEN_HARBOR_REPO}:{image['tag']}"
+    )
+    assert by_key["blue_swr"]["pull_command"] == (
+        f"docker pull {BLUE_SWR_REPO}:{image['tag']}"
+    )
+
+    hidden = serialize_image_for_view(image, include_internal=False)
+    assert hidden["repositories"] == []
+    smoke = filter_smoke_binding(
+        {
+            "image_tag": image["stable_tag"],
+            "image_ref": f"{BLUE_SWR_REPO}:{image['stable_tag']}",
+            "image_refs": [f"{BLUE_SWR_REPO}:{image['stable_tag']}"],
+        },
+        include_internal=False,
+    )
+    assert smoke["image_ref"].startswith("quay.io/ascend/vllm-ascend:")
+
+
+def test_presmoke_detection_requires_isolated_build_artifact():
+    assert _looks_like_presmoke_run(
+        {"build-info-image-1-nightly-a3-ubuntu", "build-info-source-1-a3-ubuntu"},
+        "success",
+    )
+    assert not _looks_like_presmoke_run(
+        {"build-info-image-1-nightly-a3-ubuntu", "build-info-run-1-1"},
+        "success",
+    )
+    assert not _looks_like_presmoke_run({"build-info-image-1-nightly-a3-ubuntu"}, "failure")

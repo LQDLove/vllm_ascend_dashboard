@@ -361,6 +361,8 @@
   "POST /api/v1/image-build-monitor/check": "image.monitor.refresh",
   "POST /api/v1/image-build-monitor/test-email": "image.monitor.send",
   "POST /api/v1/image-build-monitor/test-email/preview": "image.monitor.preview",
+  "GET /api/v1/image-build-monitor/lineage": "image.monitor.read",
+  "GET /api/v1/image-build-monitor/archives": "image.monitor.read",
   "GET /api/v1/issue-board/overview": "issue.read",
   "GET /api/v1/issue-board/issues": "issue.read",
   "POST /api/v1/issue-diagnosis/diagnose": "diagnosis.run",

@@ -162,6 +162,7 @@ class ImageBuildMonitorPublication(Base):
     github_run_id = Column(BigInteger, nullable=False, index=True)
     run_attempt = Column(Integer, nullable=False, default=1)
     status = Column(String(20), nullable=False, default="pending")
+    is_presmoke = Column(Boolean, nullable=False, default=False)
     source_branch = Column(String(255), nullable=True)
     report_url = Column(String(500), nullable=True)
     images = Column(JSON, nullable=True)

@@ -173,6 +173,8 @@ export interface TargetRun {
   job_summary?: Record<string, number>
   url: string | null
   analysis?: RunAnalysis | null
+  is_presmoke?: boolean
+  publication_status?: string
 }
 
 export interface RunAttempt {
@@ -239,10 +241,21 @@ export interface MonitorPublicationImage {
   commits: Record<string, string | null>
   stable_tag?: string | null
   stable_refs?: string[]
+  sources?: ImageSource[]
+}
+
+export interface ImageSource {
+  key: string
+  label: string
+  visibility: 'public' | 'internal'
+  address: string
+  pull_command: string
+  tag: string
 }
 
 export interface RunPublication {
   status: 'pending' | 'published' | 'unavailable' | 'skipped' | string
+  is_presmoke?: boolean
   source_branch: string | null
   report_url: string | null
   images: MonitorPublicationImage[]

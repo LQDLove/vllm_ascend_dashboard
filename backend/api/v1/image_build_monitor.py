@@ -65,6 +65,13 @@ def _normalize_hhmm(value: str | None, default: str) -> str:
     return default
 
 
+def _include_internal_registry(request: Request) -> bool:
+    return allows(
+        getattr(request.state, "grants", ()),
+        "image.monitor.registry.internal",
+    )
+
+
 def _apply_payload(target: ImageBuildMonitorTarget, payload: TargetPayload) -> None:
     target.enabled = payload.enabled
     target.target_kind = (
@@ -317,6 +324,7 @@ async def get_run_publication(
             github_run_id,
             can_refresh=allows(request.state.grants, "image.monitor.refresh"),
             force=force,
+            include_internal=_include_internal_registry(request),
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -329,21 +337,27 @@ async def get_run_publication(
 async def get_lineage(
     db: DbSession,
     _: CurrentUser,
+    request: Request,
     days_back: int = Query(default=14, ge=1, le=90),
 ) -> dict[str, Any]:
-    return await ImageBuildMonitorService(db).get_lineage(days_back)
+    return await ImageBuildMonitorService(db).get_lineage(
+        days_back,
+        include_internal=_include_internal_registry(request),
+    )
 
 
 @router.get("/archives")
 async def list_archives(
     db: DbSession,
     _: CurrentUser,
+    request: Request,
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
 ) -> dict[str, Any]:
     return await ImageBuildMonitorService(db).list_archives(
         page=page,
         page_size=page_size,
+        include_internal=_include_internal_registry(request),
     )
 
 

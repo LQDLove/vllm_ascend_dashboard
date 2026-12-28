@@ -106,6 +106,12 @@ class Settings(BaseSettings):
     NPU_DASHBOARD_REPLAY_SNAPSHOT: str = ""
     NPU_QUEUE_SNAPSHOT_INTERVAL_MINUTES: int = 5
     NPU_QUEUE_SNAPSHOT_RETENTION_DAYS: int = 14
+    # Runner collection is expensive and depends on remote Kubernetes APIs.
+    # Short-lived single-flight caching plus last-known persistence keeps page
+    # reads responsive while a slow cluster is timing out.
+    RUNNER_COLLECTION_TIMEOUT_SECONDS: int = 45
+    RUNNER_COLLECTION_CACHE_SECONDS: int = 15
+    RUNNER_COLLECTION_FAILURE_COOLDOWN_SECONDS: int = 60
 
     NPU_OCCUPANCY_UPSTREAM_URL: str = "https://pod-history-api.test.osinfra.cn/api/v1/envs/history"
     NPU_OCCUPANCY_TIMEOUT_SECONDS: int = 180

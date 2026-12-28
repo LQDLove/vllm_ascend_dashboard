@@ -238,6 +238,9 @@ export interface ClusterInventoryModel {
   nodes: number
   cards_per_node: number
   cards: number
+  dies: number
+  dies_per_node: number
+  show_die: boolean
   karmada_member: boolean
 }
 
@@ -265,6 +268,7 @@ export interface ClusterInventoryStats {
   clusters: number
   nodes: number
   cards: number
+  dies: number
   models: number
   projects: number
   runners: number
@@ -279,6 +283,8 @@ export interface ClusterInventoryMatrixColumn {
 export interface ClusterInventoryMatrixCell {
   nodes: number
   cards: number
+  dies: number
+  show_die: boolean
   karmada_member: boolean
 }
 
@@ -289,6 +295,7 @@ export interface ClusterInventoryMatrixRow {
   cells: Record<string, ClusterInventoryMatrixCell>
   total_nodes: number
   total_cards: number
+  total_dies: number
   live?: ClusterInventoryLive | null
 }
 
@@ -296,6 +303,7 @@ export interface ClusterInventoryMatrixTotals {
   cells: Record<string, ClusterInventoryMatrixCell>
   total_nodes: number
   total_cards: number
+  total_dies: number
 }
 
 export interface ClusterInventoryMatrix {
@@ -317,6 +325,15 @@ export interface ClusterInventoryRouteAvailable {
   cluster_name: string
   nodes: number
   cards: number
+  dies: number
+}
+
+export interface ClusterInventoryRouteTarget {
+  cluster: string
+  machines: number
+  physical_cards: number
+  dies: number
+  show_die: boolean
 }
 
 export interface ClusterInventoryRoute {
@@ -326,9 +343,18 @@ export interface ClusterInventoryRoute {
   target_clusters: string[]
   chip_types: string[]
   runner_count: number
+  tag?: string | null
+  federation?: string | null
+  family_label?: string | null
+  labels: string[]
+  aliases: string[]
+  missing_chips: string[]
+  show_die: boolean
+  targets: ClusterInventoryRouteTarget[]
   available_clusters: ClusterInventoryRouteAvailable[]
   available_nodes: number
   available_cards: number
+  available_dies: number
 }
 
 export interface ClusterInventoryRouteResponse {

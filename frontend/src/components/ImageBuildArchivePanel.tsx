@@ -1,17 +1,17 @@
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import dayjs from 'dayjs'
 import { useQuery } from '@tanstack/react-query'
 import {
   Alert,
   Button,
   Card,
-  Modal,
+  Collapse,
+  Empty,
   Space,
-  Table,
+  Spin,
   Tag,
   Tooltip,
   Typography,
-  type TableColumnsType,
 } from 'antd'
 import { LinkOutlined, ReloadOutlined } from '@ant-design/icons'
 
@@ -23,8 +23,8 @@ import {
   type LineageGroup,
   type LineageSmokeRun,
   type MonitorPublicationImage,
-  type RunPublication,
 } from '../services/imageBuildMonitor'
+import { usePermissions } from '../hooks/usePermissions'
 
 const { Text } = Typography
 
@@ -60,65 +60,118 @@ function statusLabel(status: string | null | undefined) {
   return labels[value] || status || '未执行'
 }
 
+function ImageVersionCard({ image }: { image: MonitorPublicationImage }) {
+  const commits = Object.entries(image.commits || {}).filter(([, sha]) => !!sha)
+  const sources = image.sources || []
+  return (
+    <Card
+      size="small"
+      style={{ border: '1px solid var(--border-subtle)', background: 'var(--surface-subtle)' }}
+      styles={{ body: { padding: 12 } }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
+        <Space wrap size={6}>
+          <Tag color={image.layer.toLowerCase() === 'nightly' ? 'blue' : 'default'}>{image.layer}</Tag>
+          <Tag>{image.chip}</Tag>
+          <Tag>{image.os}</Tag>
+        </Space>
+        {image.stable_tag && (
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            稳定标签 <Text code copyable style={{ fontSize: 12 }}>{image.stable_tag}</Text>
+          </Text>
+        )}
+      </div>
+      <div style={{ display: 'grid', gap: 6 }}>
+        <div>
+          <Text type="secondary" style={{ marginRight: 8 }}>构建标签</Text>
+          <Text code copyable>{image.tag}</Text>
+        </div>
+        <div>
+          <Text type="secondary" style={{ marginRight: 8 }}>Digest</Text>
+          <Text code copyable>{image.digest}</Text>
+        </div>
+        {sources.length > 0 ? (
+          <div>
+            <Text type="secondary" style={{ display: 'block', marginBottom: 4 }}>Docker 拉取命令</Text>
+            <div style={{ display: 'grid', gap: 5 }}>
+              {sources.map((source) => (
+                <div
+                  key={`${source.key}-${source.address}`}
+                  style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}
+                >
+                  <Tag
+                    color={source.visibility === 'internal' ? 'purple' : 'blue'}
+                    style={{ flexShrink: 0, marginInlineEnd: 0 }}
+                  >
+                    {source.label}
+                  </Tag>
+                  <Text
+                    code
+                    copyable
+                    style={{ flex: 1, minWidth: 0, fontSize: 12, overflowWrap: 'anywhere' }}
+                  >
+                    {source.pull_command}
+                  </Text>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <Text type="secondary">当前账号无可见的镜像源</Text>
+        )}
+        {commits.length > 0 && (
+          <div>
+            <Text type="secondary" style={{ marginRight: 8 }}>源码提交</Text>
+            <Space wrap size={6}>
+              {commits.map(([arch, sha]) => (
+                <Tag key={arch} style={{ fontVariantNumeric: 'tabular-nums' }}>
+                  {arch}: {(sha || '').slice(0, 12)}
+                </Tag>
+              ))}
+            </Space>
+          </div>
+        )}
+      </div>
+    </Card>
+  )
+}
+
 export function ImageReferences({ images }: { images: MonitorPublicationImage[] }) {
   if (!images.length) {
     return <Text type="secondary">未获取到镜像发布信息</Text>
   }
+  const nightly = images.filter((image) => image.layer.toLowerCase() === 'nightly')
+  const base = images.filter((image) => image.layer.toLowerCase() !== 'nightly')
   return (
     <Space direction="vertical" size={12} style={{ width: '100%' }}>
-      {images.map((image) => {
-        const key = `${image.layer}-${image.chip}-${image.os}-${image.tag}`
-        const commits = Object.entries(image.commits || {}).filter(([, sha]) => !!sha)
-        return (
-          <Card key={key} size="small" bodyStyle={{ padding: 12 }}>
-            <Space wrap size={6} style={{ marginBottom: 8 }}>
-              <Tag color="blue">{image.layer}</Tag>
-              <Tag>{image.chip}</Tag>
-              <Tag>{image.os}</Tag>
-            </Space>
-            <div style={{ display: 'grid', gap: 6 }}>
-              <div>
-                <Text type="secondary" style={{ marginRight: 8 }}>标签</Text>
-                <Text code copyable>{image.tag}</Text>
-              </div>
-              {image.repositories.map((repository) => (
-                <div key={repository}>
-                  <Text type="secondary" style={{ marginRight: 8 }}>SWR 地址</Text>
-                  <Text code copyable>{`${repository}:${image.tag}`}</Text>
-                </div>
-              ))}
-              {image.stable_tag && (
-                <div>
-                  <Text type="secondary" style={{ marginRight: 8 }}>Nightly 稳定标签</Text>
-                  <Text code copyable>{image.stable_tag}</Text>
-                </div>
-              )}
-              {(image.stable_refs || []).map((ref) => (
-                <div key={ref}>
-                  <Text type="secondary" style={{ marginRight: 8 }}>Nightly 稳定地址</Text>
-                  <Text code copyable>{ref}</Text>
-                </div>
-              ))}
-              <div>
-                <Text type="secondary" style={{ marginRight: 8 }}>Digest</Text>
-                <Text code copyable>{image.digest}</Text>
-              </div>
-              {commits.length > 0 && (
-                <div>
-                  <Text type="secondary" style={{ marginRight: 8 }}>源码提交</Text>
-                  <Space wrap size={6}>
-                    {commits.map(([arch, sha]) => (
-                      <Tag key={arch} style={{ fontVariantNumeric: 'tabular-nums' }}>
-                        {arch}: {(sha || '').slice(0, 12)}
-                      </Tag>
-                    ))}
-                  </Space>
-                </div>
-              )}
-            </div>
-          </Card>
-        )
-      })}
+      {nightly.map((image) => (
+        <ImageVersionCard
+          key={`${image.layer}-${image.chip}-${image.os}-${image.tag}`}
+          image={image}
+        />
+      ))}
+      {base.length > 0 && (
+        <Collapse
+          size="small"
+          defaultActiveKey={nightly.length ? [] : ['base']}
+          items={[
+            {
+              key: 'base',
+              label: `基础镜像（${base.length}）`,
+              children: (
+                <Space direction="vertical" size={10} style={{ width: '100%' }}>
+                  {base.map((image) => (
+                    <ImageVersionCard
+                      key={`${image.layer}-${image.chip}-${image.os}-${image.tag}`}
+                      image={image}
+                    />
+                  ))}
+                </Space>
+              ),
+            },
+          ]}
+        />
+      )}
     </Space>
   )
 }
@@ -161,270 +214,322 @@ function SmokeRunTag({ run }: { run: LineageSmokeRun }) {
   ) : (
     tag
   )
-  return (
-    <Tooltip title={smokeRunTooltip(run)}>
-      {wrapped}
-    </Tooltip>
-  )
+  return <Tooltip title={smokeRunTooltip(run)}>{wrapped}</Tooltip>
 }
 
-function SmokeTags({ batch }: { batch: LineageBatch }) {
-  if (!batch.smoke_runs.length) {
+function SmokePairing({ runs }: { runs: LineageSmokeRun[] }) {
+  if (!runs.length) {
     return <Text type="secondary">未配置冒烟子目标</Text>
   }
   return (
-    <Space wrap size={4}>
-      {batch.smoke_runs.map((run) => (
-        <SmokeRunTag key={run.target_id} run={run} />
+    <div
+      style={{
+        display: 'grid',
+        gap: 8,
+        gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))',
+      }}
+    >
+      {runs.map((run) => (
+        <div
+          key={run.target_id}
+          style={{
+            border: '1px solid var(--border-subtle)',
+            borderRadius: 8,
+            padding: '10px 12px',
+            background: 'var(--surface-subtle)',
+            minWidth: 0,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+            <Space size={6} wrap>
+              <Text strong>{run.workflow_name}</Text>
+              {run.image_target && <Tag>{run.image_target}</Tag>}
+              <SmokeRunTag run={run} />
+            </Space>
+            {run.url && (
+              <Button
+                size="small"
+                type="link"
+                icon={<LinkOutlined />}
+                href={run.url}
+                target="_blank"
+                style={{ padding: 0 }}
+              >
+                GitHub
+              </Button>
+            )}
+          </div>
+          <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginTop: 4 }}>
+            {run.github_run_id ? `#${run.github_run_id} · ${fmtTime(run.created_at)}` : '未发现定时运行'}
+          </div>
+          {run.image_tag && (
+            <div style={{ marginTop: 4, fontSize: 12 }}>
+              <Text type="secondary">镜像标签 </Text>
+              <Text code copyable style={{ fontSize: 12 }}>{run.image_tag}</Text>
+            </div>
+          )}
+          {run.image_digest && (
+            <div style={{ marginTop: 2, fontSize: 12, overflowWrap: 'anywhere' }}>
+              <Text type="secondary">Digest </Text>
+              <Text code copyable style={{ fontSize: 12 }}>{run.image_digest}</Text>
+            </div>
+          )}
+          {run.image_ref && (
+            <div style={{ marginTop: 2, fontSize: 12, overflowWrap: 'anywhere' }}>
+              <Text type="secondary">镜像地址 </Text>
+              <Text code copyable style={{ fontSize: 12 }}>{run.image_ref}</Text>
+            </div>
+          )}
+        </div>
       ))}
-    </Space>
+    </div>
   )
 }
 
-function ArchiveBadge({ batch }: { batch: LineageBatch }) {
-  if (batch.archived) return <Tag color="success">已归档</Tag>
-  if (batch.all_green) return <Tag color="processing">全绿待归档</Tag>
-  const buildStatus = (batch.build_run.status || '').toLowerCase()
-  if (buildStatus && !['success', 'completed', 'in_progress', 'queued'].includes(buildStatus)) {
+function ArchiveBadge({ archived, allGreen, buildStatus }: {
+  archived: boolean
+  allGreen: boolean
+  buildStatus: string | null | undefined
+}) {
+  if (archived) return <Tag color="success">已归档</Tag>
+  if (allGreen) return <Tag color="processing">全绿待归档</Tag>
+  const status = (buildStatus || '').toLowerCase()
+  if (status && !['success', 'completed', 'in_progress', 'queued', 'waiting', 'pending'].includes(status)) {
     return <Tag color="error">构建未通过</Tag>
   }
   return <Tag>配套未完成</Tag>
 }
 
-export default function ImageBuildArchivePanel({ days }: { days: number }) {
-  const [imageModal, setImageModal] = useState<{
-    title: string
-    publication: RunPublication | null
-    images: MonitorPublicationImage[]
-  } | null>(null)
+interface BatchCardProps {
+  batch: LineageBatch
+  group: LineageGroup
+  archivedAt?: string | null
+}
 
+function BatchCard({ batch, group, archivedAt }: BatchCardProps) {
+  const publication = batch.publication
+  const images = publication?.images || []
+  return (
+    <Card
+      key={`${group.build_target_id}-${batch.build_run.github_run_id}`}
+      size="small"
+      style={{ marginBottom: 16 }}
+      title={
+        <Space wrap size={8}>
+          <span style={{ fontWeight: 700 }}>{batch.archive_date}</span>
+          <Tag>{batch.branch}</Tag>
+          <span>{group.workflow_name}</span>
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            {group.repo_owner}/{group.repo_name}
+          </Text>
+          <ArchiveBadge
+            archived={batch.archived}
+            allGreen={batch.all_green}
+            buildStatus={batch.build_run.status}
+          />
+        </Space>
+      }
+      extra={
+        <Space size={8}>
+          {batch.build_run.url && (
+            <Button
+              size="small"
+              icon={<LinkOutlined />}
+              href={batch.build_run.url}
+              target="_blank"
+            >
+              GitHub Run
+            </Button>
+          )}
+        </Space>
+      }
+    >
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 14 }}>
+        <Space wrap size={6}>
+          <Text strong>#{batch.build_run.github_run_id}</Text>
+          <Tag color={statusColor(batch.build_run.status)}>{statusLabel(batch.build_run.status)}</Tag>
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            {fmtTime(batch.build_run.created_at)}
+            {batch.build_run.completed_at ? ` → ${fmtTime(batch.build_run.completed_at)}` : ''}
+          </Text>
+        </Space>
+        {batch.build_run.commit_sha && (
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            commit <Text code copyable style={{ fontSize: 12 }}>{batch.build_run.commit_sha.slice(0, 12)}</Text>
+          </Text>
+        )}
+        {archivedAt && (
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            归档于 {fmtTime(archivedAt)}
+          </Text>
+        )}
+        {publication?.report_url && (
+          <Button
+            size="small"
+            type="link"
+            icon={<LinkOutlined />}
+            href={publication.report_url}
+            target="_blank"
+            style={{ padding: 0 }}
+          >
+            发布汇总产物
+          </Button>
+        )}
+      </div>
+
+      <div style={{ marginBottom: 8 }}>
+        <Text strong>日构建镜像版本</Text>
+        {images.length > 0 ? (
+          <Text type="secondary" style={{ marginLeft: 8, fontSize: 12 }}>
+            {images.length} 个镜像，含构建标签、Digest 与可用拉取源
+          </Text>
+        ) : (
+          <Text type="secondary" style={{ marginLeft: 8, fontSize: 12 }}>
+            {publication?.error || '暂未获取到镜像发布汇总'}
+          </Text>
+        )}
+      </div>
+      {images.length > 0 ? (
+        <ImageReferences images={images} />
+      ) : (
+        <Alert
+          type="info"
+          showIcon
+          message="暂未获取到镜像发布汇总"
+          description={publication?.error || '该运行没有可用的 build-info 产物'}
+          style={{ marginBottom: 12 }}
+        />
+      )}
+
+      <div style={{ marginTop: 16, marginBottom: 8 }}>
+        <Text strong>Nightly 冒烟配套</Text>
+        <Text type="secondary" style={{ marginLeft: 8, fontSize: 12 }}>
+          每个冒烟目标绑定对应芯片的稳定标签与 Digest
+        </Text>
+      </div>
+      <SmokePairing runs={batch.smoke_runs} />
+    </Card>
+  )
+}
+
+function archiveToBatchCard(record: ArchiveRecord): { group: LineageGroup; batch: LineageBatch } {
+  const group: LineageGroup = {
+    build_target_id: record.build_target_id,
+    release_workflow_id: record.build_release_workflow_id,
+    repo_owner: record.repo_owner,
+    repo_name: record.repo_name,
+    workflow_name: record.build_workflow_name,
+    workflow_path: '',
+    children: [],
+    batches: [],
+  }
+  const batch: LineageBatch = {
+    archive_date: record.archive_date || '',
+    branch: record.branch,
+    build_run: {
+      github_run_id: record.build_run_id,
+      run_attempt: record.build_run_attempt,
+      status: 'success',
+      display_title: record.build_workflow_name,
+      commit_sha: record.build_commit_sha,
+      created_at: null,
+      completed_at: null,
+      url: record.build_run_url,
+    },
+    publication: {
+      status: 'published',
+      source_branch: record.branch,
+      report_url: record.report_url,
+      images: record.images,
+      error: null,
+      run_attempt: record.build_run_attempt,
+      fetched_at: record.archived_at,
+    },
+    smoke_runs: record.smoke_summary,
+    all_green: true,
+    archived: true,
+    archive_id: record.id,
+  }
+  return { group, batch }
+}
+
+export default function ImageBuildArchivePanel({
+  days,
+  mode = 'overview',
+}: {
+  days: number
+  mode?: 'overview' | 'archives'
+}) {
+  const canInternalRegistry = usePermissions()('image.monitor.registry.internal')
   const lineageQuery = useQuery({
     queryKey: ['image-build-monitor-lineage', days],
     queryFn: () => getLineage(days),
+    enabled: mode === 'overview',
   })
   const archivesQuery = useQuery({
     queryKey: ['image-build-monitor-archives'],
-    queryFn: () => listArchives({ page: 1, page_size: 30 }),
+    queryFn: () => listArchives({ page: 1, page_size: 50 }),
+    enabled: mode === 'archives',
   })
 
-  const lineageItems = lineageQuery.data?.items ?? []
+  const overviewItems = useMemo(() => {
+    if (mode !== 'overview') return []
+    const groups = lineageQuery.data?.items ?? []
+    const allDates = groups.flatMap((group) => group.batches.map((batch) => batch.archive_date))
+    const latestDate = allDates.sort().at(-1) || ''
+    return groups.flatMap((group) =>
+      group.batches
+        .filter((item) => item.archive_date === latestDate)
+        .map((batch) => ({ group, batch })),
+    )
+  }, [lineageQuery.data?.items, mode])
+
+  const latestDate = overviewItems[0]?.batch.archive_date || ''
+  const today = dayjs().format('YYYY-MM-DD')
   const archiveItems = archivesQuery.data?.items ?? []
 
-  const archiveColumns: TableColumnsType<ArchiveRecord> = useMemo(
-    () => [
-      {
-        title: '归档日期',
-        dataIndex: 'archive_date',
-        width: 110,
-        render: (value: string | null) => value || '-',
-      },
-      {
-        title: '分支',
-        dataIndex: 'branch',
-        width: 140,
-        ellipsis: { showTitle: true },
-        render: (value: string) => <Tag>{value || '-'}</Tag>,
-      },
-      {
-        title: '镜像构建',
-        key: 'build',
-        width: 260,
-        render: (_, row) => (
-          <div>
-            <div style={{ fontWeight: 600 }}>{row.build_workflow_name}</div>
-            <Space size={6} style={{ marginTop: 2 }}>
-              <Text type="secondary">#{row.build_run_id}</Text>
-              {row.build_run_url && (
-                <Button size="small" type="link" icon={<LinkOutlined />} href={row.build_run_url} target="_blank">
-                  GitHub
-                </Button>
-              )}
-            </Space>
-          </div>
-        ),
-      },
-      {
-        title: '镜像版本',
-        key: 'images',
-        width: 260,
-        render: (_, row) => (
-          <div>
-            <div style={{ marginBottom: 4 }}>
-              <Tag color="blue">{row.images.length} 个镜像</Tag>
-              {row.image_tag && <Text code>{row.image_tag}</Text>}
-            </div>
-            <Space size={6}>
-              <Button
-                size="small"
-                type="link"
-                onClick={() =>
-                  setImageModal({
-                    title: `${row.archive_date || ''} · 镜像版本`,
-                    publication: {
-                      status: 'published',
-                      source_branch: row.branch,
-                      report_url: row.report_url,
-                      images: row.images,
-                      error: null,
-                      run_attempt: row.build_run_attempt,
-                      fetched_at: row.archived_at,
-                    },
-                    images: row.images,
-                  })
-                }
-              >
-                查看镜像
-              </Button>
-              {row.report_url && (
-                <Button size="small" type="link" icon={<LinkOutlined />} href={row.report_url} target="_blank">
-                  发布汇总
-                </Button>
-              )}
-            </Space>
-          </div>
-        ),
-      },
-      {
-        title: '冒烟配套',
-        key: 'smoke',
-        width: 320,
-        render: (_, row) => (
-          <Space wrap size={4}>
-            {row.smoke_summary.map((run) => (
-              <SmokeRunTag key={run.target_id} run={run} />
-            ))}
-          </Space>
-        ),
-      },
-      {
-        title: '归档时间',
-        dataIndex: 'archived_at',
-        width: 150,
-        render: (value: string | null) => fmtTime(value),
-      },
-    ],
-    [],
-  )
-
-  const renderGroup = (group: LineageGroup) => {
-    const columns: TableColumnsType<LineageBatch> = [
-      {
-        title: '构建日期 / 分支',
-        key: 'date',
-        width: 150,
-        render: (_, batch) => (
-          <div>
-            <div style={{ fontWeight: 600 }}>{batch.archive_date}</div>
-            <Tag style={{ marginTop: 4 }}>{batch.branch}</Tag>
-          </div>
-        ),
-      },
-      {
-        title: '镜像构建',
-        key: 'build',
-        width: 250,
-        render: (_, batch) => (
-          <div>
-            <Space size={6}>
-              <Text strong>#{batch.build_run.github_run_id}</Text>
-              <Tag color={statusColor(batch.build_run.status)}>{statusLabel(batch.build_run.status)}</Tag>
-            </Space>
-            <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginTop: 4 }}>
-              {fmtTime(batch.build_run.created_at)}
-              {batch.build_run.completed_at ? ` → ${fmtTime(batch.build_run.completed_at)}` : ''}
-            </div>
-            {batch.build_run.url && (
-              <Button size="small" type="link" icon={<LinkOutlined />} href={batch.build_run.url} target="_blank">
-                GitHub Run
-              </Button>
-            )}
-          </div>
-        ),
-      },
-      {
-        title: '日构建镜像版本',
-        key: 'publication',
-        width: 310,
-        render: (_, batch) => {
-          const publication = batch.publication
-          if (!publication || publication.status !== 'published') {
-            return (
-              <Text type="secondary">
-                {publication?.error || '暂未获取到镜像发布汇总'}
-              </Text>
-            )
-          }
-          return (
-            <div>
-              <Space wrap size={4} style={{ marginBottom: 4 }}>
-                <Tag color="blue">{publication.images.length} 个镜像</Tag>
-                {publication.images[0]?.stable_tag && (
-                  <Text code>{publication.images[0].stable_tag}</Text>
-                )}
-                {publication.images[0]?.tag && <Text code>{publication.images[0].tag}</Text>}
-              </Space>
-              <Space size={6}>
-                <Button
-                  size="small"
-                  type="link"
-                  onClick={() =>
-                    setImageModal({
-                      title: `${batch.archive_date} · 镜像版本`,
-                      publication,
-                      images: publication.images,
-                    })
-                  }
-                >
-                  查看镜像与 SWR 地址
-                </Button>
-                {publication.report_url && (
-                  <Button size="small" type="link" icon={<LinkOutlined />} href={publication.report_url} target="_blank">
-                    发布汇总
-                  </Button>
-                )}
-              </Space>
-            </div>
-          )
-        },
-      },
-      {
-        title: 'Nightly 冒烟配套',
-        key: 'smoke',
-        render: (_, batch) => <SmokeTags batch={batch} />,
-      },
-      {
-        title: '归档状态',
-        key: 'archive',
-        width: 110,
-        render: (_, batch) => <ArchiveBadge batch={batch} />,
-      },
-    ]
+  if (mode === 'overview') {
     return (
-      <Card
-        key={group.build_target_id}
-        size="small"
-        style={{ marginBottom: 16 }}
-        title={
-          <Space wrap>
-            <span>{group.workflow_name}</span>
-            <Text type="secondary" style={{ fontSize: 12 }}>
-              {group.repo_owner}/{group.repo_name}
-            </Text>
-            <Tag color="blue">上级镜像构建</Tag>
-            <Tag>{group.children.length} 个冒烟子流程</Tag>
-          </Space>
-        }
-      >
-        <Table
-          rowKey={(batch) => `${batch.build_run.github_run_id}-${batch.build_run.run_attempt}`}
-          size="small"
-          columns={columns}
-          dataSource={group.batches}
-          pagination={false}
-          scroll={{ x: 1180 }}
-          locale={{ emptyText: '所选时间范围内暂无镜像构建记录' }}
+      <div>
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 16 }}
+          message={
+            latestDate
+              ? `${latestDate === today ? '今日' : '最近'}日构建总览（${latestDate}）`
+              : '日构建总览'
+          }
+          description={`聚合展示镜像构建批次、全部镜像版本与拉取命令、Nightly 冒烟配套结果及归档状态。${canInternalRegistry ? '当前账号可查看内部镜像源。' : '当前账号仅展示公共镜像源。'}`}
         />
-      </Card>
+        <Card
+          size="small"
+          title="镜像构建与 Nightly 冒烟配套"
+          extra={
+            <Button
+              size="small"
+              icon={<ReloadOutlined />}
+              loading={lineageQuery.isRefetching}
+              onClick={() => lineageQuery.refetch()}
+            >
+              刷新
+            </Button>
+          }
+        >
+          {lineageQuery.isError && (
+            <Alert type="error" showIcon message="日构建总览加载失败" style={{ marginBottom: 12 }} />
+          )}
+          {lineageQuery.isLoading ? (
+            <div style={{ padding: '32px 0', textAlign: 'center' }}><Spin /></div>
+          ) : overviewItems.length ? (
+            overviewItems.map(({ group, batch }) => (
+              <BatchCard key={`${group.build_target_id}-${batch.build_run.github_run_id}`} group={group} batch={batch} />
+            ))
+          ) : (
+            <Empty description="所选时间范围内暂无镜像构建记录" />
+          )}
+        </Card>
+      </div>
     )
   }
 
@@ -434,44 +539,12 @@ export default function ImageBuildArchivePanel({ days }: { days: number }) {
         type="info"
         showIcon
         style={{ marginBottom: 16 }}
-        message="配套归档规则"
-        description="镜像构建成功并取得 build-info 发布汇总后，按构建时间匹配后续定时触发的 Nightly 冒烟运行，并为每个冒烟目标绑定对应芯片的 Nightly 稳定标签、SWR 地址与 Digest。所有必选冒烟流程成功且镜像版本绑定完整后，自动记录当日镜像归档版本；PR 触发和 presmoke 运行不参与归档。"
+        message="归档规则"
+        description={`镜像构建成功并取得 build-info 发布汇总，且所有必选 Nightly 冒烟流程成功并绑定对应镜像版本后，自动生成归档卡片。PR 触发和 presmoke 运行不参与归档。${canInternalRegistry ? '当前账号可查看内部镜像源。' : '当前账号仅展示公共镜像源。'}`}
       />
       <Card
         size="small"
-        title="镜像构建与 Nightly 冒烟配套"
-        style={{ marginBottom: 20 }}
-        extra={
-          <Button
-            size="small"
-            icon={<ReloadOutlined />}
-            loading={lineageQuery.isRefetching}
-            onClick={() => lineageQuery.refetch()}
-          >
-            刷新
-          </Button>
-        }
-      >
-        {lineageQuery.isError && (
-          <Alert type="error" showIcon message="配套关系加载失败" style={{ marginBottom: 12 }} />
-        )}
-        {lineageQuery.isLoading ? (
-          <Text type="secondary">加载中...</Text>
-        ) : lineageItems.length ? (
-          lineageItems.map(renderGroup)
-        ) : (
-          <Alert
-            type="info"
-            showIcon
-            message="暂无可展示的镜像构建配套"
-            description="请先在监控目标中将 Nightly 冒烟工作流关联到镜像构建目标。"
-          />
-        )}
-      </Card>
-
-      <Card
-        size="small"
-        title="归档版本记录"
+        title="归档版本卡片"
         extra={
           <Button
             size="small"
@@ -483,35 +556,27 @@ export default function ImageBuildArchivePanel({ days }: { days: number }) {
           </Button>
         }
       >
-        <Table
-          rowKey="id"
-          size="small"
-          loading={archivesQuery.isLoading}
-          columns={archiveColumns}
-          dataSource={archiveItems}
-          pagination={false}
-          scroll={{ x: 1280 }}
-          locale={{ emptyText: '暂无归档版本，等待镜像构建与全部 Nightly 冒烟通过' }}
-        />
-      </Card>
-
-      <Modal
-        title={imageModal?.title || '镜像版本'}
-        open={!!imageModal}
-        onCancel={() => setImageModal(null)}
-        footer={null}
-        width={900}
-        destroyOnClose
-      >
-        {imageModal?.publication?.report_url && (
-          <div style={{ marginBottom: 12 }}>
-            <Button icon={<LinkOutlined />} href={imageModal.publication.report_url} target="_blank">
-              打开 GitHub 发布汇总产物
-            </Button>
-          </div>
+        {archivesQuery.isError && (
+          <Alert type="error" showIcon message="归档版本加载失败" style={{ marginBottom: 12 }} />
         )}
-        <ImageReferences images={imageModal?.images || []} />
-      </Modal>
+        {archivesQuery.isLoading ? (
+          <div style={{ padding: '32px 0', textAlign: 'center' }}><Spin /></div>
+        ) : archiveItems.length ? (
+          archiveItems.map((record) => {
+            const { group, batch } = archiveToBatchCard(record)
+            return (
+              <BatchCard
+                key={record.id}
+                group={group}
+                batch={batch}
+                archivedAt={record.archived_at}
+              />
+            )
+          })
+        ) : (
+          <Empty description="暂无归档版本，等待镜像构建与全部 Nightly 冒烟通过" />
+        )}
+      </Card>
     </div>
   )
 }

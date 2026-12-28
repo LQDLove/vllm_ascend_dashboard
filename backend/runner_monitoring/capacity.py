@@ -14,21 +14,27 @@ def _item(
     queued: int,
 ) -> dict[str, Any]:
     total = sum(state.values())
+    active = state.get("idle", 0) + state.get("busy", 0) + state.get("pending", 0)
     idle = state.get("idle", 0)
     busy = state.get("busy", 0)
+    pending = state.get("pending", 0)
     offline = state.get("offline", 0)
+    completed = state.get("completed", 0)
     unknown = state.get("unknown", 0)
-    utilization = round(busy / total * 100, 1) if total else 0.0
+    utilization = round(busy / active * 100, 1) if active else 0.0
 
-    if configured and total == 0:
-        severity, recommendation = "critical", "资源池无实时 Runner，请检查采集或扩容"
+    if active == 0 and queued > 0:
+        severity, recommendation = "critical", f"排队 {queued} 个 Job，但未采集到该仓库的在线 Runner"
+    elif active == 0 and configured:
+        severity, recommendation = "info", "台账中存在该仓库，但当前未采集到实时 Runner，请核对部署范围或采集连接"
     elif queued > 0 and idle == 0:
-        severity, recommendation = "critical", f"排队 {queued} 个 Job 且无空闲 Runner，建议扩容"
-    elif total and utilization >= 85:
+        extra = f"（等待调度 {pending} 个）" if pending else ""
+        severity, recommendation = "critical", f"排队 {queued} 个 Job 且无空闲 Runner{extra}，建议扩容"
+    elif active and utilization >= 85:
         severity, recommendation = "warning", "忙碌率超过 85%，建议评估扩容"
-    elif configured and total < configured * 0.5:
-        severity, recommendation = "warning", "实时 Runner 明显低于配置数量，请检查缩容或离线"
-    elif total and utilization < 30 and idle >= busy:
+    elif configured and active < configured * 0.5:
+        severity, recommendation = "warning", "在线 Runner 明显低于配置上限，请检查缩容或离线"
+    elif active and utilization < 30 and idle >= busy:
         severity, recommendation = "info", "利用率偏低，可考虑缩容或复用"
     else:
         severity, recommendation = "ok", "运行正常"
@@ -37,9 +43,12 @@ def _item(
         "repository": repository,
         "configured_runners": configured,
         "live_total": total,
+        "active": active,
         "idle": idle,
         "busy": busy,
+        "pending": pending,
         "offline": offline,
+        "completed": completed,
         "unknown": unknown,
         "queued_jobs": queued,
         "utilization": utilization,
@@ -55,7 +64,7 @@ def evaluate_capacity(
 ) -> dict[str, Any]:
     states: dict[str, Counter[str]] = defaultdict(Counter)
     for instance in instances:
-        repository = str((instance.get("current_job") or {}).get("repository") or "")
+        repository = str(instance.get("repository") or "")
         if not repository:
             continue
         states[repository][instance.get("status") or "unknown"] += 1

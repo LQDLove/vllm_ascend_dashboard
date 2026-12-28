@@ -507,6 +507,13 @@ const TargetRunsDrawer = memo(function TargetRunsDrawer({
                 {r.commit_sha.slice(0, 8)}
               </div>
             )}
+            {r.is_presmoke && (
+              <div style={{ marginTop: 2 }}>
+                <Tag color="purple" style={{ marginRight: 0 }}>
+                  预冒烟 presmoke
+                </Tag>
+              </div>
+            )}
             {r.is_rerun && (
               <div style={{ marginTop: 2 }}>
                 <Tag color="warning" style={{ marginRight: 4 }}>
@@ -682,7 +689,7 @@ const TargetRunsDrawer = memo(function TargetRunsDrawer({
       }
       open={!!runTarget}
       onClose={onClose}
-      width="min(1440px, calc(100vw - 32px))"
+      width="min(96vw, 1920px)"
       extra={
         <Button
           size="small"
@@ -768,7 +775,6 @@ const TargetRunsDrawer = memo(function TargetRunsDrawer({
             setRunPageSize(pageSize)
           },
         }}
-        scroll={{ x: 1360 }}
         columns={runColumns}
       />
       <Modal
@@ -789,6 +795,13 @@ const TargetRunsDrawer = memo(function TargetRunsDrawer({
             showIcon
             message="镜像发布信息加载失败"
             description={(publicationQuery.error as Error).message}
+          />
+        ) : publicationQuery.data?.is_presmoke ? (
+          <Alert
+            type="info"
+            showIcon
+            message="预冒烟（presmoke）镜像构建"
+            description="该运行属于 PR 预冒烟隔离构建，不生成正式发布的 build-info 汇总，也不参与归档。"
           />
         ) : publicationQuery.data?.status !== 'published' ? (
           <Alert
@@ -1434,7 +1447,7 @@ export default function ImageBuildMonitor() {
   const [alertType, setAlertType] = useState<string | undefined>()
   const [alertPage, setAlertPage] = useState(1)
   const [alertPageSize, setAlertPageSize] = useState(5)
-  const [activeTab, setActiveTab] = useState('monitor')
+  const [activeTab, setActiveTab] = useState('overview')
   const [expandedTargetIds, setExpandedTargetIds] = useState<Array<string | number | bigint>>([])
   const [alertDateRange, setAlertDateRange] = useState<
     [dayjs.Dayjs | null, dayjs.Dayjs | null] | null
@@ -2108,6 +2121,11 @@ export default function ImageBuildMonitor() {
         onChange={setActiveTab}
         items={[
           {
+            key: 'overview',
+            label: '总览',
+            children: <ImageBuildArchivePanel days={days} mode="overview" />,
+          },
+          {
             key: 'monitor',
             label: '监控',
             children: (
@@ -2360,7 +2378,7 @@ export default function ImageBuildMonitor() {
           {
             key: 'archives',
             label: '镜像归档',
-            children: <ImageBuildArchivePanel days={days} />,
+            children: <ImageBuildArchivePanel days={days} mode="archives" />,
           },
         ]}
       />
