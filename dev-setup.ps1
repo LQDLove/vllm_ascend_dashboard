@@ -88,6 +88,11 @@ if ($Down) {
         Show-BackendFailureDiagnostics
         throw "Local demo data seeding failed. Check the backend container logs."
     }
+    & docker @composeArgs exec -T backend python database/seed_image_build_monitor_demo.py
+    if ($LASTEXITCODE -ne 0) {
+        Show-BackendFailureDiagnostics
+        throw "Local image build monitor demo data seeding failed. Check the backend container logs."
+    }
 
     $healthUrl = "http://127.0.0.1:$backendPort/health"
     $healthy = $false

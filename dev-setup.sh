@@ -55,6 +55,10 @@ else
     echo "Local demo data seeding failed. Check the backend container logs." >&2
     exit 1
   fi
+  if ! docker "${args[@]}" exec -T backend python database/seed_image_build_monitor_demo.py; then
+    echo "Local image build monitor demo data seeding failed. Check the backend container logs." >&2
+    exit 1
+  fi
   echo "Dashboard: http://localhost:3000"
   echo "API docs:  http://localhost:8000/docs"
   echo "For newly seeded accounts, see DEMO_*_PASSWORD in .env.local. Existing passwords are unchanged."

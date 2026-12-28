@@ -18,6 +18,8 @@ echo "Initializing the current MySQL schema without creating users"
 uv run --directory backend python ../database/bootstrap.py --no-users
 echo "Seeding local dashboard demo data"
 uv run --directory backend python ../database/seed_local_demo.py
+echo "Seeding local image build monitor demo data"
+uv run --directory backend python ../database/seed_image_build_monitor_demo.py
 
 cat <<'EOF'
 
