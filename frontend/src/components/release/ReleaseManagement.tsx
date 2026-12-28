@@ -783,7 +783,13 @@ export default function ReleaseManagement() {
       key: 'third-party',
       label: <><SafetyOutlined /> 三方件监控</>,
       children: activeTab === 'third-party'
-        ? <ThirdPartyTab selectedIds={selectedWfIds} workflows={workflows} />
+        ? (
+          <ThirdPartyTab
+            selectedIds={selectedWfIds}
+            workflows={workflows}
+            onOpenAiEvaluation={() => setActiveTab('ai-evaluation')}
+          />
+        )
         : null,
     },
     /* 2. 构建分析 — 纯查询 */
