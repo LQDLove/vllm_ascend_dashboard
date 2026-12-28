@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { Fragment, useMemo, useState } from 'react'
 import dayjs from 'dayjs'
 import { useQuery } from '@tanstack/react-query'
 import {
@@ -7,6 +7,7 @@ import {
   Card,
   Collapse,
   Empty,
+  Pagination,
   Segmented,
   Space,
   Spin,
@@ -16,6 +17,7 @@ import {
 import { DownOutlined, LinkOutlined, ReloadOutlined, UpOutlined } from '@ant-design/icons'
 
 import {
+  getImageBuildHistory,
   getLineage,
   listArchives,
   type ArchiveRecord,
@@ -87,63 +89,73 @@ function ImageVersionCard({
           </Text>
         )}
       </div>
-      <div style={{ display: 'grid', gap: 10, fontSize: 14, lineHeight: 1.8 }}>
-        <div>
-          <Text type="secondary" style={{ display: 'inline-block', width: 80, fontSize: 13.5 }}>构建标签</Text>
-          <Text code copyable>{image.tag}</Text>
-        </div>
-        <div>
-          <Text type="secondary" style={{ display: 'inline-block', width: 80, fontSize: 13.5 }}>Digest</Text>
-          <Text code copyable>{image.digest}</Text>
-        </div>
-        {sources.length > 0 ? (
+      <div
+        style={{
+          display: 'grid',
+          gap: singleLine ? 20 : 10,
+          fontSize: 14,
+          lineHeight: 1.8,
+          ...(singleLine
+            ? { gridTemplateColumns: 'minmax(320px, 430px) minmax(0, 1fr)', alignItems: 'start' }
+            : {}),
+        }}
+      >
+        <div style={{ display: 'grid', gap: 10, minWidth: 0 }}>
           <div>
-            <Text type="secondary" style={{ display: 'block', marginBottom: 8, fontSize: 13.5 }}>Docker 拉取命令</Text>
-            <div style={{ display: 'grid', gap: 9 }}>
-              {sources.map((source) => (
-                <div
-                  key={`${source.key}-${source.address}`}
-                  style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}
-                >
-                  <Tag
-                    color={source.visibility === 'internal' ? 'purple' : 'blue'}
-                    style={{ flexShrink: 0, marginInlineEnd: 0, minWidth: 112, textAlign: 'center' }}
-                  >
-                    {source.label}
+            <Text type="secondary" style={{ display: 'inline-block', width: 80, fontSize: 13.5 }}>构建标签</Text>
+            <Text code copyable>{image.tag}</Text>
+          </div>
+          <div>
+            <Text type="secondary" style={{ display: 'inline-block', width: 80, fontSize: 13.5 }}>Digest</Text>
+            <Text code copyable>{image.digest}</Text>
+          </div>
+          {commits.length > 0 && (
+            <div>
+              <Text type="secondary" style={{ display: 'inline-block', width: 80, fontSize: 13.5 }}>源码提交</Text>
+              <Space wrap size={6}>
+                {commits.map(([arch, sha]) => (
+                  <Tag key={arch} style={{ fontVariantNumeric: 'tabular-nums' }}>
+                    {arch}: {(sha || '').slice(0, 12)}
                   </Tag>
-                  <Text
-                    code
-                    copyable
-                    style={{
-                      flex: 1,
-                      minWidth: 0,
-                      fontSize: 13.5,
-                      ...(singleLine
-                        ? { whiteSpace: 'nowrap', overflowWrap: 'normal' }
-                        : { overflowWrap: 'anywhere' }),
-                    }}
-                  >
-                    {source.pull_command}
-                  </Text>
-                </div>
-              ))}
+                ))}
+              </Space>
             </div>
-          </div>
-        ) : (
-          <Text type="secondary">当前账号无可见的镜像源</Text>
-        )}
-        {commits.length > 0 && (
-          <div>
-            <Text type="secondary" style={{ display: 'inline-block', width: 80, fontSize: 13.5 }}>源码提交</Text>
-            <Space wrap size={6}>
-              {commits.map(([arch, sha]) => (
-                <Tag key={arch} style={{ fontVariantNumeric: 'tabular-nums' }}>
-                  {arch}: {(sha || '').slice(0, 12)}
-                </Tag>
-              ))}
-            </Space>
-          </div>
-        )}
+          )}
+        </div>
+        <div style={{ minWidth: 0 }}>
+          {sources.length > 0 ? (
+            <>
+              <Text type="secondary" style={{ display: 'block', marginBottom: 8, fontSize: 13.5 }}>Docker 拉取命令</Text>
+              <div style={{ display: 'grid', gridTemplateColumns: '170px minmax(0, 1fr)', gap: '9px 10px', alignItems: 'center' }}>
+                {sources.map((source) => (
+                  <Fragment key={`${source.key}-${source.address}`}>
+                    <Tag
+                      color={source.visibility === 'internal' ? 'purple' : 'blue'}
+                      style={{ width: '100%', marginInlineEnd: 0, textAlign: 'center' }}
+                    >
+                      {source.label}
+                    </Tag>
+                    <Text
+                      code
+                      copyable
+                      style={{
+                        minWidth: 0,
+                        fontSize: 13.5,
+                        ...(singleLine
+                          ? { whiteSpace: 'nowrap', overflowWrap: 'normal' }
+                          : { overflowWrap: 'anywhere' }),
+                      }}
+                    >
+                      {source.pull_command}
+                    </Text>
+                  </Fragment>
+                ))}
+              </div>
+            </>
+          ) : (
+            <Text type="secondary">当前账号无可见的镜像源</Text>
+          )}
+        </div>
       </div>
     </Card>
   )
@@ -454,8 +466,12 @@ export default function ImageBuildArchivePanel({
   mode = 'overview',
 }: {
   days: number
-  mode?: 'overview' | 'archives'
+  mode?: 'overview' | 'archives' | 'history'
 }) {
+  const [archivePage, setArchivePage] = useState(1)
+  const [archivePageSize, setArchivePageSize] = useState(6)
+  const [historyPage, setHistoryPage] = useState(1)
+  const [historyPageSize, setHistoryPageSize] = useState(6)
   const canInternalRegistry = usePermissions()('image.monitor.registry.internal')
   const lineageQuery = useQuery({
     queryKey: ['image-build-monitor-lineage', days],
@@ -463,9 +479,14 @@ export default function ImageBuildArchivePanel({
     enabled: mode === 'overview',
   })
   const archivesQuery = useQuery({
-    queryKey: ['image-build-monitor-archives'],
-    queryFn: () => listArchives({ page: 1, page_size: 50 }),
+    queryKey: ['image-build-monitor-archives', archivePage, archivePageSize],
+    queryFn: () => listArchives({ page: archivePage, page_size: archivePageSize }),
     enabled: mode === 'archives',
+  })
+  const historyQuery = useQuery({
+    queryKey: ['image-build-monitor-history', historyPage, historyPageSize],
+    queryFn: () => getImageBuildHistory({ page: historyPage, page_size: historyPageSize }),
+    enabled: mode === 'history',
   })
 
   const overviewItems = useMemo(() => {
@@ -483,6 +504,26 @@ export default function ImageBuildArchivePanel({
   const latestDate = overviewItems[0]?.batch.archive_date || ''
   const today = dayjs().format('YYYY-MM-DD')
   const archiveItems = archivesQuery.data?.items ?? []
+  const historyItems = historyQuery.data?.items ?? []
+
+  const pagination = (
+    page: number,
+    pageSize: number,
+    total: number,
+    onPageChange: (nextPage: number, nextSize: number) => void,
+  ) => (
+    <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 16 }}>
+      <Pagination
+        current={page}
+        pageSize={pageSize}
+        total={total}
+        showSizeChanger
+        pageSizeOptions={[6, 12, 24]}
+        showTotal={(value) => `共 ${value} 条`}
+        onChange={onPageChange}
+      />
+    </div>
+  )
 
   if (mode === 'overview') {
     return (
@@ -534,6 +575,63 @@ export default function ImageBuildArchivePanel({
     )
   }
 
+  if (mode === 'history') {
+    return (
+      <div>
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 16 }}
+          message="日构建历史记录"
+          description={`保留每天的镜像构建卡片数据，便于即使当天冒烟未全绿、未归档时也能回溯镜像版本和构建结果。${canInternalRegistry ? '当前账号可查看内部镜像源。' : '当前账号仅展示公共镜像源。'}`}
+        />
+        <Card
+          size="small"
+          title="构建历史卡片"
+          extra={
+            <Button
+              size="small"
+              icon={<ReloadOutlined />}
+              loading={historyQuery.isRefetching}
+              onClick={() => historyQuery.refetch()}
+            >
+              刷新
+            </Button>
+          }
+        >
+          {historyQuery.isError && (
+            <Alert type="error" showIcon message="历史记录加载失败" style={{ marginBottom: 12 }} />
+          )}
+          {historyQuery.isLoading ? (
+            <div style={{ padding: '32px 0', textAlign: 'center' }}><Spin /></div>
+          ) : historyItems.length ? (
+            <>
+              {historyItems.map(({ group, batch }, index) => (
+                <BatchCard
+                  key={`${group.build_target_id}-${batch.build_run.github_run_id}`}
+                  group={group}
+                  batch={batch}
+                  defaultOpen={index === 0}
+                />
+              ))}
+              {pagination(
+                historyPage,
+                historyPageSize,
+                historyQuery.data?.total ?? 0,
+                (nextPage, nextSize) => {
+                  setHistoryPage(nextSize === historyPageSize ? nextPage : 1)
+                  setHistoryPageSize(nextSize)
+                },
+              )}
+            </>
+          ) : (
+            <Empty description="暂无历史构建记录" />
+          )}
+        </Card>
+      </div>
+    )
+  }
+
   return (
     <div>
       <Alert
@@ -563,18 +661,29 @@ export default function ImageBuildArchivePanel({
         {archivesQuery.isLoading ? (
           <div style={{ padding: '32px 0', textAlign: 'center' }}><Spin /></div>
         ) : archiveItems.length ? (
-          archiveItems.map((record, index) => {
-            const { group, batch } = archiveToBatchCard(record)
-            return (
-              <BatchCard
-                key={record.id}
-                group={group}
-                batch={batch}
-                archivedAt={record.archived_at}
-                defaultOpen={index === 0}
-              />
-            )
-          })
+          <>
+            {archiveItems.map((record, index) => {
+              const { group, batch } = archiveToBatchCard(record)
+              return (
+                <BatchCard
+                  key={record.id}
+                  group={group}
+                  batch={batch}
+                  archivedAt={record.archived_at}
+                  defaultOpen={index === 0}
+                />
+              )
+            })}
+            {pagination(
+              archivePage,
+              archivePageSize,
+              archivesQuery.data?.total ?? 0,
+              (nextPage, nextSize) => {
+                setArchivePage(nextSize === archivePageSize ? nextPage : 1)
+                setArchivePageSize(nextSize)
+              },
+            )}
+          </>
         ) : (
           <Empty description="暂无归档版本，等待镜像构建与全部 Nightly 冒烟通过" />
         )}

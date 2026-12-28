@@ -781,7 +781,7 @@ const TargetRunsDrawer = memo(function TargetRunsDrawer({
         open={!!imageRun}
         onCancel={() => setImageRun(null)}
         footer={null}
-        width="min(96vw, 1700px)"
+        width="min(96vw, 2100px)"
         destroyOnClose
       >
         {publicationQuery.isLoading ? (

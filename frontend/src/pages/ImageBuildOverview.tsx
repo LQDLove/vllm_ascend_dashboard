@@ -23,6 +23,7 @@ export default function ImageBuildOverview() {
   const refreshAll = useCallback(() => {
     queryClient.invalidateQueries({ queryKey: ['image-build-monitor-lineage'] })
     queryClient.invalidateQueries({ queryKey: ['image-build-monitor-archives'] })
+    queryClient.invalidateQueries({ queryKey: ['image-build-monitor-history'] })
     queryClient.invalidateQueries({ queryKey: ['image-build-monitor-publication'] })
   }, [queryClient])
 
@@ -86,6 +87,11 @@ export default function ImageBuildOverview() {
             key: 'archives',
             label: '镜像归档',
             children: <ImageBuildArchivePanel days={days} mode="archives" />,
+          },
+          {
+            key: 'history',
+            label: '历史记录',
+            children: <ImageBuildArchivePanel days={days} mode="history" />,
           },
         ]}
       />

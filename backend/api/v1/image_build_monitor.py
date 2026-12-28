@@ -346,6 +346,23 @@ async def get_lineage(
     )
 
 
+@router.get("/history")
+async def get_history(
+    db: DbSession,
+    _: CurrentUser,
+    request: Request,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=10, ge=1, le=100),
+    days_back: int = Query(default=365, ge=1, le=3650),
+) -> dict[str, Any]:
+    return await ImageBuildMonitorService(db).get_history(
+        page=page,
+        page_size=page_size,
+        days_back=days_back,
+        include_internal=_include_internal_registry(request),
+    )
+
+
 @router.get("/archives")
 async def list_archives(
     db: DbSession,

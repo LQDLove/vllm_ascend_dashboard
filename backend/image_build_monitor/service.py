@@ -1336,6 +1336,206 @@ class ImageBuildMonitorService:
             )
         return {"items": items}
 
+    async def get_history(
+        self,
+        *,
+        page: int = 1,
+        page_size: int = 10,
+        days_back: int = 365,
+        include_internal: bool = True,
+    ) -> dict[str, Any]:
+        """Paginated daily image build history, including unarchived batches."""
+        rows = (
+            await self.db.execute(
+                select(ImageBuildMonitorTarget, ReleaseWorkflow)
+                .join(ReleaseWorkflow, ReleaseWorkflow.id == ImageBuildMonitorTarget.release_workflow_id)
+                .order_by(ReleaseWorkflow.repo_name, ReleaseWorkflow.workflow_name)
+            )
+        ).all()
+        builds: list[tuple[ImageBuildMonitorTarget, ReleaseWorkflow]] = []
+        children_by_parent: dict[int, list[tuple[ImageBuildMonitorTarget, ReleaseWorkflow]]] = {}
+        for target, wf in rows:
+            if _infer_target_kind(target, wf) == TARGET_KIND_BUILD:
+                builds.append((target, wf))
+            elif target.parent_target_id:
+                children_by_parent.setdefault(int(target.parent_target_id), []).append((target, wf))
+
+        now = datetime.now(UTC)
+        start = now - timedelta(days=max(int(days_back), 1))
+        entries: list[dict[str, Any]] = []
+        for build_target, build_wf in builds:
+            children = children_by_parent.get(int(build_target.id), [])
+            runs = (
+                await self.db.execute(
+                    select(ReleaseBuildRun)
+                    .where(
+                        ReleaseBuildRun.workflow_id == build_wf.id,
+                        ReleaseBuildRun.created_at_remote >= start,
+                    )
+                    .order_by(ReleaseBuildRun.created_at_remote.desc())
+                    .limit(600)
+                )
+            ).scalars().all()
+            publication_rows = (
+                await self.db.execute(
+                    select(ImageBuildMonitorPublication).where(
+                        ImageBuildMonitorPublication.target_id == build_target.id,
+                        ImageBuildMonitorPublication.github_run_id.in_(
+                            [int(run.github_run_id) for run in runs]
+                        )
+                        if runs
+                        else [],
+                    )
+                )
+            ).scalars().all() if runs else []
+            publication_map = {
+                (int(row.github_run_id), int(row.run_attempt or 1)): row
+                for row in publication_rows
+            }
+            standard_runs: list[tuple[ReleaseBuildRun, ImageBuildMonitorPublication | None]] = []
+            for run in runs:
+                publication = publication_map.get(
+                    (int(run.github_run_id), int(run.run_attempt or 1))
+                )
+                if publication is not None and bool(
+                    getattr(publication, "is_presmoke", False)
+                ):
+                    continue
+                standard_runs.append((run, publication))
+            for index, (run, publication) in enumerate(standard_runs):
+                next_newer = standard_runs[index - 1][0] if index > 0 else None
+                window_end = (
+                    _as_utc(next_newer.created_at_remote)
+                    if next_newer is not None
+                    else None
+                ) or now + timedelta(hours=36)
+                entries.append(
+                    {
+                        "created_at": _as_utc(run.created_at_remote),
+                        "target": build_target,
+                        "workflow": build_wf,
+                        "children": children,
+                        "run": run,
+                        "publication": publication,
+                        "window_end": window_end,
+                    }
+                )
+        entries.sort(
+            key=lambda item: item["created_at"]
+            or datetime(1970, 1, 1, tzinfo=UTC),
+            reverse=True,
+        )
+        total = len(entries)
+        start_index = max(page - 1, 0) * page_size
+        page_entries = entries[start_index:start_index + page_size]
+
+        page_target_ids = {int(item["target"].id) for item in page_entries}
+        page_run_ids = {int(item["run"].github_run_id) for item in page_entries}
+        archive_rows = (
+            await self.db.execute(
+                select(ImageBuildMonitorArchive).where(
+                    ImageBuildMonitorArchive.build_target_id.in_(page_target_ids),
+                    ImageBuildMonitorArchive.build_run_id.in_(page_run_ids),
+                )
+            )
+        ).scalars().all() if page_entries else []
+        archive_map = {
+            (int(row.build_target_id), int(row.build_run_id)): row
+            for row in archive_rows
+        }
+
+        items: list[dict[str, Any]] = []
+        for entry in page_entries:
+            build_target = entry["target"]
+            build_wf = entry["workflow"]
+            run = entry["run"]
+            publication = entry["publication"]
+            children = entry["children"]
+            smoke_items, all_green = await self._match_smoke_children(
+                children,
+                run,
+                entry["window_end"],
+                publication.images if publication is not None else [],
+            )
+            publication_ready = (
+                publication is not None and publication.status == "published"
+            )
+            archive = archive_map.get(
+                (int(build_target.id), int(run.github_run_id))
+            )
+            items.append(
+                {
+                    "group": {
+                        "build_target_id": build_target.id,
+                        "release_workflow_id": build_wf.id,
+                        "repo_owner": build_wf.repo_owner,
+                        "repo_name": build_wf.repo_name,
+                        "workflow_name": build_wf.workflow_name,
+                        "workflow_path": build_wf.workflow_path,
+                        "children": [
+                            {
+                                "target_id": child.id,
+                                "workflow_name": child_wf.workflow_name,
+                                "image_target": child.image_target
+                                or _infer_image_target(child_wf),
+                                "required": bool(
+                                    getattr(child, "required_for_archive", True)
+                                    is not False
+                                ),
+                            }
+                            for child, child_wf in children
+                        ],
+                    },
+                    "batch": {
+                        "archive_date": (
+                            _local_date(run.created_at_remote, build_target.timezone)
+                            or now.date()
+                        ).isoformat(),
+                        "branch": (
+                            publication.source_branch
+                            if publication is not None
+                            else None
+                        )
+                        or run.branch
+                        or "main",
+                        "build_run": {
+                            "github_run_id": run.github_run_id,
+                            "run_attempt": max(int(run.run_attempt or 1), 1),
+                            "status": run.status,
+                            "display_title": run.display_title,
+                            "commit_sha": run.commit_sha,
+                            "created_at": _iso(run.created_at_remote),
+                            "completed_at": _iso(run.completed_at_remote),
+                            "url": _run_url(build_wf, run),
+                        },
+                        "publication": self._serialize_publication(
+                            publication,
+                            include_internal=include_internal,
+                        ),
+                        "smoke_runs": [
+                            filter_smoke_binding(
+                                item,
+                                include_internal=include_internal,
+                            )
+                            for item in smoke_items
+                        ],
+                        "all_green": bool(
+                            publication_ready
+                            and all_green
+                            and (run.status or "").lower() in SUCCESS_STATUSES
+                        ),
+                        "archived": archive is not None,
+                        "archive_id": archive.id if archive is not None else None,
+                    },
+                }
+            )
+        return {
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "items": items,
+        }
+
     @staticmethod
     def _serialize_archive(
         archive: ImageBuildMonitorArchive,

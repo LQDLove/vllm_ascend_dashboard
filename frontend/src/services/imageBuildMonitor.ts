@@ -345,6 +345,11 @@ export interface ArchiveRecord {
   archived_at: string | null
 }
 
+export interface ImageBuildHistoryItem {
+  group: LineageGroup
+  batch: LineageBatch
+}
+
 export const getGithubStatus = async (): Promise<GithubStatus> => {
   const { data } = await api.get<GithubStatus>('/image-build-monitor/github-status')
   return data
@@ -473,6 +478,20 @@ export const listArchives = async (params?: {
   page_size?: number
 }): Promise<{ total: number; page: number; page_size: number; items: ArchiveRecord[] }> => {
   const { data } = await api.get('/image-build-monitor/archives', { params })
+  return data
+}
+
+export const getImageBuildHistory = async (params?: {
+  page?: number
+  page_size?: number
+  days_back?: number
+}): Promise<{
+  total: number
+  page: number
+  page_size: number
+  items: ImageBuildHistoryItem[]
+}> => {
+  const { data } = await api.get('/image-build-monitor/history', { params })
   return data
 }
 
