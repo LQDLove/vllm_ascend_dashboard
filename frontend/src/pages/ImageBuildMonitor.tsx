@@ -797,12 +797,32 @@ const TargetRunsDrawer = memo(function TargetRunsDrawer({
             description={(publicationQuery.error as Error).message}
           />
         ) : publicationQuery.data?.is_presmoke ? (
-          <Alert
-            type="info"
-            showIcon
-            message="预冒烟（presmoke）镜像构建"
-            description="该运行属于 PR 预冒烟隔离构建，不生成正式发布的 build-info 汇总，也不参与归档。"
-          />
+          publicationQuery.data.images.length > 0 ? (
+            <>
+              <Alert
+                type="info"
+                showIcon
+                style={{ marginBottom: 12 }}
+                message="预冒烟（presmoke）镜像构建"
+                description={
+                  publicationQuery.data.images.some((image) => image.presmoke_published)
+                    ? '部分或全部镜像通过 --publish 额外推送到 atlas_inference 的唯一标签，不会覆盖正式 nightly 稳定标签；该运行不参与正式日构建归档。'
+                    : '镜像仅推送到 -presmoke 隔离仓库，不覆盖正式 nightly 标签，也不参与正式日构建归档。'
+                }
+              />
+              <ImageReferences images={publicationQuery.data.images} singleLine />
+            </>
+          ) : (
+            <Alert
+              type="info"
+              showIcon
+              message="预冒烟（presmoke）镜像构建"
+              description={
+                publicationQuery.data.error
+                || '该运行属于 PR 预冒烟隔离构建，不参与正式日构建归档。'
+              }
+            />
+          )
         ) : publicationQuery.data?.status !== 'published' ? (
           <Alert
             type="warning"

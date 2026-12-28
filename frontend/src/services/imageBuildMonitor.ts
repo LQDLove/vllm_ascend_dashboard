@@ -242,6 +242,7 @@ export interface MonitorPublicationImage {
   stable_tag?: string | null
   stable_refs?: string[]
   sources?: ImageSource[]
+  presmoke_published?: boolean
 }
 
 export interface ImageSource {

@@ -10,7 +10,9 @@ import json
 import logging
 import re
 from datetime import UTC, date, datetime, timedelta
+from io import BytesIO
 from typing import Any
+from zipfile import BadZipFile, ZipFile
 from zoneinfo import ZoneInfo
 
 from apscheduler.triggers.cron import CronTrigger
@@ -192,6 +194,114 @@ def _looks_like_presmoke_run(
         not any(name.startswith("build-info-run-") for name in artifact_names)
         and any(name.startswith("build-info-image-") for name in artifact_names)
     )
+
+
+_PRESMOKE_OS_LABELS = {"ubuntu": "Ubuntu", "openeuler": "openEuler"}
+_ATLAS_INFERENCE_REPO = (
+    "swr.cn-north-12.myhuaweicloud.com/atlas_inference/vllm-ascend"
+)
+_PATCH_TAG_PATTERN = re.compile(
+    r"Adding patch tag:\s*(\S+?):(\S+)"
+)
+
+
+async def _read_presmoke_images(
+    client: GitHubClient,
+    artifacts: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Parse build-info-image-* reports produced by an isolated presmoke run."""
+    images: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for artifact in artifacts:
+        name = str(artifact.get("name") or "")
+        if (
+            not name.startswith("build-info-image-")
+            or artifact.get("expired")
+            or not artifact.get("id")
+        ):
+            continue
+        try:
+            content = await client.download_artifact(int(artifact["id"]))
+            with ZipFile(BytesIO(content)) as archive:
+                for entry in archive.namelist():
+                    if not entry.endswith(".json"):
+                        continue
+                    info = archive.getinfo(entry)
+                    if info.file_size > 1024 * 1024:
+                        continue
+                    report = json.loads(archive.read(info))
+                    if not isinstance(report, dict):
+                        continue
+                    chip = str(report.get("hardware") or "").upper()
+                    os_name = _PRESMOKE_OS_LABELS.get(
+                        str(report.get("os") or "").lower(),
+                        str(report.get("os") or ""),
+                    )
+                    tag = str(report.get("tag") or "")
+                    digest = str(report.get("digest") or "")
+                    repositories = report.get("repositories")
+                    if (
+                        not chip
+                        or not os_name
+                        or not tag
+                        or not digest.startswith("sha256:")
+                        or not isinstance(repositories, list)
+                    ):
+                        continue
+                    commits = report.get("commits")
+                    images[(chip, os_name, tag)] = {
+                        "chip": chip,
+                        "os": os_name,
+                        "layer": "Nightly",
+                        "repositories": [
+                            str(repo)
+                            for repo in repositories
+                            if isinstance(repo, str) and repo
+                        ],
+                        "tag": tag,
+                        "digest": digest,
+                        "commits": commits if isinstance(commits, dict) else {},
+                    }
+        except (BadZipFile, KeyError, OSError, RuntimeError, ValueError):
+            logger.warning(
+                "Failed to parse presmoke image artifact %s",
+                name,
+                exc_info=True,
+            )
+            continue
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "Failed to download presmoke image artifact %s",
+                name,
+                exc_info=True,
+            )
+            continue
+    return list(images.values())
+
+
+async def _read_published_presmoke_tags(
+    client: GitHubClient,
+    run_id: int,
+) -> set[str]:
+    """Find unique tags that --publish additionally pushed to atlas_inference."""
+    tags: set[str] = set()
+    try:
+        jobs = await client.get_job_list(run_id)
+    except Exception:  # noqa: BLE001
+        return tags
+    for job in jobs:
+        name = str(job.get("name") or "")
+        job_id = job.get("id")
+        if "merge" not in name.lower() or not job_id:
+            continue
+        try:
+            logs = await client.get_job_logs(int(job_id))
+        except Exception:  # noqa: BLE001
+            continue
+        for match in _PATCH_TAG_PATTERN.finditer(logs):
+            repository, tag = match.groups()
+            if "/atlas_inference/vllm-ascend" in repository:
+                tags.add(tag)
+    return tags
 
 
 def _as_utc(value: datetime | None) -> datetime | None:
@@ -797,12 +907,27 @@ class ImageBuildMonitorService:
                 }
                 is_presmoke = _looks_like_presmoke_run(artifact_names, run.status)
                 if is_presmoke:
-                    row.status = "unavailable"
+                    presmoke_images = await _read_presmoke_images(client, artifacts)
+                    published_tags = (
+                        await _read_published_presmoke_tags(client, run_id)
+                        if presmoke_images
+                        else set()
+                    )
+                    for image in presmoke_images:
+                        published = image.get("tag") in published_tags
+                        image["presmoke_published"] = published
+                        if published and _ATLAS_INFERENCE_REPO not in image["repositories"]:
+                            image["repositories"].append(_ATLAS_INFERENCE_REPO)
+                    row.status = "presmoke" if presmoke_images else "unavailable"
                     row.is_presmoke = True
                     row.source_branch = run.branch
                     row.report_url = None
-                    row.images = []
-                    row.error = "预冒烟（presmoke）隔离构建，不生成正式发布的 build-info 汇总"
+                    row.images = _enrich_publication_images(presmoke_images)
+                    row.error = (
+                        None
+                        if presmoke_images
+                        else "未获取到预冒烟（presmoke）镜像构建产物"
+                    )
                     row.fetched_at = now
                     await self.db.flush()
                     return row

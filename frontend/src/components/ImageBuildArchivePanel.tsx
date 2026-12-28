@@ -11,11 +11,9 @@ import {
   Space,
   Spin,
   Tag,
-  Tooltip,
   Typography,
-  message,
 } from 'antd'
-import { CopyOutlined, DownOutlined, LinkOutlined, ReloadOutlined, UpOutlined } from '@ant-design/icons'
+import { DownOutlined, LinkOutlined, ReloadOutlined, UpOutlined } from '@ant-design/icons'
 
 import {
   getLineage,
@@ -23,7 +21,6 @@ import {
   type ArchiveRecord,
   type LineageBatch,
   type LineageGroup,
-  type LineageSmokeRun,
   type MonitorPublicationImage,
 } from '../services/imageBuildMonitor'
 import { usePermissions } from '../hooks/usePermissions'
@@ -80,6 +77,8 @@ function ImageVersionCard({
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
         <Space wrap size={6}>
           <Tag color={image.layer.toLowerCase() === 'nightly' ? 'blue' : 'default'}>{image.layer}</Tag>
+          {image.presmoke_published === true && <Tag color="orange">--publish 已推送</Tag>}
+          {image.presmoke_published === false && <Tag>仅预冒烟隔离仓</Tag>}
           <Text strong style={{ fontSize: 13 }}>{image.chip} · {image.os}</Text>
         </Space>
         {image.stable_tag && (
@@ -265,145 +264,6 @@ export function ImageReferences({
   )
 }
 
-function smokeRunTooltip(run: LineageSmokeRun) {
-  return (
-    <div style={{ fontSize: 12, lineHeight: 1.7, whiteSpace: 'nowrap' }}>
-      <div>{run.workflow_name} · {fmtTime(run.created_at)}</div>
-      <div>镜像标签：{run.image_tag || '未绑定'}</div>
-      <div>镜像 Digest：{run.image_digest || '-'}</div>
-      <div>镜像地址：{run.image_ref || '-'}</div>
-    </div>
-  )
-}
-
-async function copyToClipboard(text: string) {
-  try {
-    await navigator.clipboard.writeText(text)
-    message.success('已复制')
-  } catch {
-    message.error('复制失败，请手动复制')
-  }
-}
-
-function SmokeBindingRow({ label, value }: { label: string; value: string | null | undefined }) {
-  if (!value) return null
-  return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, whiteSpace: 'nowrap' }}>
-      <Text type="secondary" style={{ flexShrink: 0, width: 52, fontSize: 12 }}>{label}</Text>
-      <Tooltip
-        title={value}
-        overlayStyle={{ maxWidth: 'none' }}
-      >
-        <div style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-          <Text code style={{ fontSize: 12, whiteSpace: 'nowrap' }}>{value}</Text>
-        </div>
-      </Tooltip>
-      <Button
-        type="text"
-        size="small"
-        icon={<CopyOutlined />}
-        aria-label={`复制${label}`}
-        onClick={() => copyToClipboard(value)}
-        style={{ flexShrink: 0, padding: 0, width: 20, height: 20 }}
-      />
-    </div>
-  )
-}
-
-function SmokeRunTag({ run }: { run: LineageSmokeRun }) {
-  const missingBinding = run.success && run.image_bound === false
-  const tag = (
-    <Tag
-      color={
-        run.matched
-          ? 'success'
-          : missingBinding
-            ? 'warning'
-            : run.status
-              ? statusColor(run.status)
-              : 'default'
-      }
-      style={{ marginInlineEnd: 0 }}
-    >
-      {run.workflow_name.replace(/^Nightly-/i, '')}
-      {run.image_target ? ` · ${run.image_target}` : ''}：
-      {missingBinding ? '未绑定镜像' : statusLabel(run.status)}
-    </Tag>
-  )
-  const wrapped = run.url ? (
-    <a href={run.url} target="_blank" rel="noopener noreferrer">
-      {tag}
-    </a>
-  ) : (
-    tag
-  )
-  return (
-    <Tooltip
-      title={smokeRunTooltip(run)}
-      overlayStyle={{ maxWidth: 'none' }}
-    >
-      {wrapped}
-    </Tooltip>
-  )
-}
-
-function SmokePairing({ runs }: { runs: LineageSmokeRun[] }) {
-  if (!runs.length) {
-    return <Text type="secondary">未配置冒烟子目标</Text>
-  }
-  return (
-    <div
-      style={{
-        display: 'grid',
-        gap: 10,
-        gridTemplateColumns: 'repeat(auto-fit, minmax(330px, 1fr))',
-      }}
-    >
-      {runs.map((run) => (
-        <div
-          key={run.target_id}
-          style={{
-            border: '1px solid var(--border-subtle)',
-            borderRadius: 8,
-            padding: '10px 12px',
-            background: 'var(--surface-subtle)',
-            minWidth: 0,
-            overflow: 'hidden',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, minWidth: 0, whiteSpace: 'nowrap' }}>
-            <Space size={6} style={{ minWidth: 0, overflow: 'hidden' }}>
-              <Text strong ellipsis style={{ minWidth: 0 }}>{run.workflow_name}</Text>
-              {run.image_target && <Tag style={{ flexShrink: 0 }}>{run.image_target}</Tag>}
-              <span style={{ flexShrink: 0 }}><SmokeRunTag run={run} /></span>
-            </Space>
-            {run.url && (
-              <Button
-                size="small"
-                type="link"
-                icon={<LinkOutlined />}
-                href={run.url}
-                target="_blank"
-                style={{ padding: 0, flexShrink: 0 }}
-              >
-                GitHub
-              </Button>
-            )}
-          </div>
-          <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginTop: 5, whiteSpace: 'nowrap' }}>
-            {run.github_run_id ? `#${run.github_run_id} · ${fmtTime(run.created_at)}` : '未发现定时运行'}
-          </div>
-          <div style={{ display: 'grid', gap: 4, marginTop: 8 }}>
-            <SmokeBindingRow label="镜像标签" value={run.image_tag} />
-            <SmokeBindingRow label="Digest" value={run.image_digest} />
-            <SmokeBindingRow label="镜像地址" value={run.image_ref} />
-          </div>
-        </div>
-      ))}
-    </div>
-  )
-}
-
 function ArchiveBadge({ archived, allGreen, buildStatus }: {
   archived: boolean
   allGreen: boolean
@@ -448,7 +308,7 @@ function BatchCard({ batch, group, archivedAt, defaultOpen = false }: BatchCardP
             buildStatus={batch.build_run.status}
           />
           <Text type="secondary" style={{ fontSize: 12 }}>
-            {images.length} 镜像 · {batch.smoke_runs.filter((item) => item.success).length}/{batch.smoke_runs.length} 冒烟
+            {images.length} 镜像
           </Text>
         </Space>
       }
@@ -533,13 +393,6 @@ function BatchCard({ batch, group, archivedAt, defaultOpen = false }: BatchCardP
         />
       )}
 
-      <div style={{ marginTop: 16, marginBottom: 8 }}>
-        <Text strong>Nightly 冒烟配套</Text>
-        <Text type="secondary" style={{ marginLeft: 8, fontSize: 12 }}>
-          每个冒烟目标绑定对应芯片的稳定标签与 Digest
-        </Text>
-      </div>
-      <SmokePairing runs={batch.smoke_runs} />
         </>
       )}
     </Card>
@@ -634,11 +487,11 @@ export default function ImageBuildArchivePanel({
               ? `${latestDate === today ? '今日' : '最近'}日构建总览（${latestDate}）`
               : '日构建总览'
           }
-          description={`聚合展示镜像构建批次、全部镜像版本与拉取命令、Nightly 冒烟配套结果及归档状态。${canInternalRegistry ? '当前账号可查看内部镜像源。' : '当前账号仅展示公共镜像源。'}`}
+          description={`聚合展示镜像构建批次、全部镜像版本与拉取命令及归档状态。${canInternalRegistry ? '当前账号可查看内部镜像源。' : '当前账号仅展示公共镜像源。'}`}
         />
         <Card
           size="small"
-          title="镜像构建与 Nightly 冒烟配套"
+          title="日构建镜像配套"
           extra={
             <Button
               size="small"
