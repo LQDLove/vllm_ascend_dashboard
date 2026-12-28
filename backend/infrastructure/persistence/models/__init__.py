@@ -92,6 +92,7 @@ from infrastructure.persistence.models.image_build_monitor import (
     ImageBuildAlert,
     ImageBuildMonitorArchive,
     ImageBuildMonitorPublication,
+    ImageBuildMonitorRetryEvent,
     ImageBuildMonitorTarget,
     ImageBuildRunAnalysis,
 )

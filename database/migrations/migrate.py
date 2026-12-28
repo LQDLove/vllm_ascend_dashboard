@@ -69,6 +69,9 @@ from database.migrations.image_build_monitor_lineage import (
 from database.migrations.image_build_monitor_registry import (
     run as migrate_image_build_monitor_registry,
 )
+from database.migrations.image_build_monitor_retry import (
+    run as migrate_image_build_monitor_retry,
+)
 from database.migrations.image_build_run_analysis import (
     run as migrate_image_build_run_analysis,
 )
@@ -278,6 +281,7 @@ async def migrate() -> None:
     image_build_monitor_result = await migrate_image_build_monitor()
     await migrate_image_build_monitor_lineage()
     await migrate_image_build_monitor_registry()
+    await migrate_image_build_monitor_retry()
     await migrate_image_build_run_analysis()
     await migrate_image_build_workflows()
     await migrate_image_build_schedules()

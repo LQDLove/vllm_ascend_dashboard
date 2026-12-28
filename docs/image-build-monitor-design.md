@@ -155,6 +155,14 @@ Workflow 菜单下拆分为三个独立入口：
   - `IMAGE_BUILD_MONITOR_INTERVAL_MINUTES=10`
 - 迁移脚本：`database/migrations/image_build_monitor.py` 与 `database/migrations/image_build_monitor_lineage.py`，由 `database/migrations/migrate.py` 统一执行，不触碰用户数据。
 
+### 自动重试
+
+监控目标支持配置 `auto_retry_enabled`、`auto_retry_max_attempts` 和 `auto_retry_delay_minutes`。镜像构建运行结束后进入 `failure` 或 `timed_out` 时，监控在延迟窗口后调用 GitHub `rerun-failed-jobs`，复用 Actions 专用 Token 和 GitHub 请求策略校验。
+
+重试事件写入 `image_build_monitor_retry_events`，区分 `auto`（监控自动触发）、`manual`（Actions 操作日志可归因）和 `external`（观察到 attempt 增长但无操作记录）。自动重试未耗尽前不发送最终失败邮件；成功或耗尽后的 attempt 变化会同步到执行记录和重跑记录。重试成功时同一 run 的更高 attempt 可恢复失败告警。
+
+告警邮件使用紧凑卡片布局，最大宽度 760px，展示异常统计、失败 Job 明细和自动重试次数。
+
 ## 9. 实施阶段
 
 - 第一阶段（本次）：failure/missing/stuck 检测、邮件通知、目标配置、告警闭环、看板页面。

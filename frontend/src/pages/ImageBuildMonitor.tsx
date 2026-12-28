@@ -513,6 +513,33 @@ const TargetRunsDrawer = memo(function TargetRunsDrawer({
                 </Tag>
               </div>
             )}
+            {(r.retry_events?.length ?? 0) > 0 && (
+              <div style={{ marginTop: 4, display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                {r.retry_events!.map((event) => (
+                  <Tooltip
+                    key={event.id}
+                    title={`Attempt ${event.from_attempt} → ${event.to_attempt ?? '-'} · ${event.status}${event.error ? ` · ${event.error}` : ''}`}
+                  >
+                    <Tag
+                      color={
+                        event.trigger_type === 'auto'
+                          ? 'blue'
+                          : event.trigger_type === 'manual'
+                            ? 'gold'
+                            : 'default'
+                      }
+                      style={{ marginRight: 0 }}
+                    >
+                      {event.trigger_type === 'auto'
+                        ? '自动重试'
+                        : event.trigger_type === 'manual'
+                          ? `手动重试${event.requested_by ? ` · ${event.requested_by}` : ''}`
+                          : '外部重试'}
+                    </Tag>
+                  </Tooltip>
+                ))}
+              </div>
+            )}
             {r.is_rerun && (
               <div style={{ marginTop: 2 }}>
                 <Tag color="warning" style={{ marginRight: 4 }}>
@@ -1362,6 +1389,36 @@ const RunAttemptsModal = memo(function RunAttemptsModal({
         ),
       },
       {
+        title: '触发来源',
+        key: 'trigger',
+        width: 170,
+        render: (_, r) =>
+          r.trigger_type ? (
+            <Space size={4}>
+              <Tag
+                color={
+                  r.trigger_type === 'auto'
+                    ? 'blue'
+                    : r.trigger_type === 'manual'
+                      ? 'gold'
+                      : 'default'
+                }
+              >
+                {r.trigger_type === 'auto'
+                  ? '自动重试'
+                  : r.trigger_type === 'manual'
+                    ? '手动重试'
+                    : '外部重试'}
+              </Tag>
+              {r.requested_by && (
+                <Text type="secondary" style={{ fontSize: 12 }}>{r.requested_by}</Text>
+              )}
+            </Space>
+          ) : (
+            <Text type="secondary">-</Text>
+          ),
+      },
+      {
         title: '状态',
         dataIndex: 'conclusion',
         width: 90,
@@ -1429,7 +1486,7 @@ const RunAttemptsModal = memo(function RunAttemptsModal({
       open={!!attemptRun}
       onCancel={onClose}
       footer={null}
-      width={860}
+      width={1020}
       destroyOnClose
     >
       <Table
@@ -1743,6 +1800,9 @@ export default function ImageBuildMonitor() {
       notify_window_end: '08:00',
       stuck_threshold_minutes: 180,
       cooldown_minutes: 60,
+      auto_retry_enabled: false,
+      auto_retry_max_attempts: 2,
+      auto_retry_delay_minutes: 5,
     })
     setModalOpen(true)
   }, [form])
@@ -1773,6 +1833,9 @@ export default function ImageBuildMonitor() {
       notify_window_end: row.notify_window_end,
       stuck_threshold_minutes: row.stuck_threshold_minutes,
       cooldown_minutes: row.cooldown_minutes,
+      auto_retry_enabled: row.auto_retry_enabled,
+      auto_retry_max_attempts: row.auto_retry_max_attempts,
+      auto_retry_delay_minutes: row.auto_retry_delay_minutes,
     })
     setModalOpen(true)
   }, [form])
@@ -2555,6 +2618,33 @@ export default function ImageBuildMonitor() {
             <Col span={8}>
               <Form.Item name="stuck_threshold_minutes" label="卡住阈值（分钟）">
                 <InputNumber min={5} max={2880} style={{ width: '100%' }} />
+              </Form.Item>
+            </Col>
+          </Row>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, margin: '8px 0 14px' }}>
+            <span style={{ width: 3, height: 14, borderRadius: 2, background: 'var(--brand-600)' }} />
+            <Text strong>自动重试</Text>
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              失败后自动重跑失败的矩阵 Job，达到上限后再发送失败告警
+            </Text>
+          </div>
+          <Row gutter={16}>
+            <Col span={8}>
+              <div style={{ border: '1px solid var(--border-subtle)', borderRadius: 8, padding: '10px 12px', background: 'var(--surface-subtle)' }}>
+                <Form.Item name="auto_retry_enabled" label="启用自动重试" valuePropName="checked" style={{ marginBottom: 0 }}>
+                  <Switch />
+                </Form.Item>
+              </div>
+            </Col>
+            <Col span={8}>
+              <Form.Item name="auto_retry_max_attempts" label="最大自动重试次数">
+                <InputNumber min={0} max={5} style={{ width: '100%' }} />
+              </Form.Item>
+            </Col>
+            <Col span={8}>
+              <Form.Item name="auto_retry_delay_minutes" label="重试等待（分钟）">
+                <InputNumber min={0} max={1440} style={{ width: '100%' }} />
               </Form.Item>
             </Col>
           </Row>

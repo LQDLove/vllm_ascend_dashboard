@@ -55,6 +55,9 @@ class ImageBuildMonitorTarget(Base):
     notify_window_end = Column(String(5), default="08:00", nullable=False)
     stuck_threshold_minutes = Column(Integer, default=180, nullable=False)
     cooldown_minutes = Column(Integer, default=60, nullable=False)
+    auto_retry_enabled = Column(Boolean, default=False, nullable=False)
+    auto_retry_max_attempts = Column(Integer, default=2, nullable=False)
+    auto_retry_delay_minutes = Column(Integer, default=5, nullable=False)
     last_checked_at = Column(DateTime, nullable=True)
     last_check_success_at = Column(DateTime, nullable=True)
     last_check_error = Column(Text, nullable=True)
@@ -225,4 +228,49 @@ class ImageBuildMonitorArchive(Base):
             name="uq_image_build_monitor_archive_run",
         ),
         Index("ix_image_build_monitor_archive_date_branch", "archive_date", "branch"),
+    )
+
+
+class ImageBuildMonitorRetryEvent(Base):
+    """镜像构建自动/手动重试事件记录。"""
+
+    __tablename__ = "image_build_monitor_retry_events"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    target_id = Column(
+        BigInteger,
+        ForeignKey("image_build_monitor_targets.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    release_workflow_id = Column(BigInteger, nullable=False, index=True)
+    github_run_id = Column(BigInteger, nullable=False, index=True)
+    from_attempt = Column(Integer, nullable=False)
+    to_attempt = Column(Integer, nullable=True)
+    trigger_type = Column(String(20), nullable=False, default="auto")
+    status = Column(String(20), nullable=False, default="submitted")
+    requested_by = Column(String(100), nullable=True)
+    error = Column(Text, nullable=True)
+    details = Column(JSON, nullable=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(UTC), nullable=False)
+    updated_at = Column(
+        DateTime,
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+        nullable=False,
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "target_id",
+            "github_run_id",
+            "from_attempt",
+            "trigger_type",
+            name="uq_image_build_monitor_retry_event",
+        ),
+        Index(
+            "ix_image_build_monitor_retry_run",
+            "target_id",
+            "github_run_id",
+        ),
     )
