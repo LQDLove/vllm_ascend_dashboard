@@ -644,6 +644,10 @@ function HistoryTable({
   const [jsonModalVisible, setJsonModalVisible] = useState(false)
   const [jsonText, setJsonText] = useState('')
   const [drawerKey, setDrawerKey] = useState(0)
+  const [selectedEvalKeys, setSelectedEvalKeys] = useState<number[]>([])
+  const [compareOpen, setCompareOpen] = useState(false)
+  const [compareLoading, setCompareLoading] = useState(false)
+  const [compareData, setCompareData] = useState<AIEvaluation[]>([])
   const requestIdRef = useRef(0)
 
   const page = pageState.workflowId === workflowId && pageState.evaluationType === evaluationType
@@ -679,6 +683,10 @@ function HistoryTable({
   useEffect(() => {
     void loadData()
   }, [loadData, reloadKey])
+
+  useEffect(() => {
+    setSelectedEvalKeys([])
+  }, [workflowId, evaluationType])
 
   const handleViewReport = async (record: AIEvaluationSummary) => {
     setViewingEv(record)
@@ -771,6 +779,22 @@ function HistoryTable({
       message.error('导出评估历史失败')
     } finally {
       setExporting(false)
+    }
+  }
+
+  const handleCompare = async () => {
+    if (selectedEvalKeys.length !== 2) return
+    setCompareLoading(true)
+    try {
+      const [first, second] = await Promise.all(
+        selectedEvalKeys.map((id) => getEvaluationDetail(id)),
+      )
+      setCompareData([first, second])
+      setCompareOpen(true)
+    } catch {
+      message.error('加载对比评估详情失败')
+    } finally {
+      setCompareLoading(false)
     }
   }
 
@@ -904,6 +928,14 @@ function HistoryTable({
             >
               导出 CSV
             </Button>
+            <Button
+              icon={<EyeOutlined />}
+              loading={compareLoading}
+              disabled={selectedEvalKeys.length !== 2}
+              onClick={() => void handleCompare()}
+            >
+              对比所选（{selectedEvalKeys.length}/2）
+            </Button>
             <Button icon={<ReloadOutlined />} onClick={() => { void loadData() }}>
               刷新
             </Button>
@@ -917,6 +949,15 @@ function HistoryTable({
               size="small"
               loading={loading}
               scroll={{ x: 'max-content' }}
+              rowSelection={{
+                selectedRowKeys: selectedEvalKeys,
+                onChange: (keys) => {
+                  setSelectedEvalKeys((keys as number[]).slice(-2))
+                },
+                getCheckboxProps: (record) => ({
+                  disabled: selectedEvalKeys.length >= 2 && !selectedEvalKeys.includes(record.id),
+                }),
+              }}
               pagination={{
                 current: page,
                 pageSize,
@@ -963,6 +1004,49 @@ function HistoryTable({
         <pre className="release-code-block" style={{ maxHeight: 600 }}>
           {jsonText}
         </pre>
+      </Modal>
+
+      <Modal
+        title="评估结果对比"
+        open={compareOpen}
+        onCancel={() => setCompareOpen(false)}
+        footer={null}
+        width={1280}
+        styles={{ body: { maxHeight: '74vh', overflowY: 'auto' } }}
+      >
+        {compareData.length === 2 && (
+          <Space direction="vertical" size={12} style={{ width: '100%' }}>
+            <Space wrap>
+              <Tag color="blue">#{compareData[0].id}</Tag>
+              <Tag color="purple">#{compareData[1].id}</Tag>
+              <Text>
+                评分差值：
+                {compareData[0].trust_score != null && compareData[1].trust_score != null
+                  ? `${(compareData[1].trust_score - compareData[0].trust_score).toFixed(1)}`
+                  : '—'}
+              </Text>
+              <Text>
+                覆盖次数差值：
+                {compareData[1].run_count - compareData[0].run_count}
+              </Text>
+            </Space>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+              {compareData.map((item) => (
+                <div key={item.id}>
+                  <Text strong style={{ display: 'block', marginBottom: 8 }}>
+                    #{item.id} · {item.evaluation_type === 'release_readiness' ? '发布就绪评估' : '可信度评估'}
+                  </Text>
+                  <LatestEvaluationPanel
+                    evaluation={item}
+                    reloadKey={0}
+                    workflows={workflows}
+                    compact
+                  />
+                </div>
+              ))}
+            </div>
+          </Space>
+        )}
       </Modal>
     </>
   )
