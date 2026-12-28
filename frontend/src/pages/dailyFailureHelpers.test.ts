@@ -6,14 +6,16 @@ import { canEditDailyFailure, changedFailureFields } from './dailyFailureHelpers
 
 const member = { username: 'alice', role: 'user' }
 const own = ['ci.failure.read', 'ci.failure.update']
-const defaults = [...own, 'ci.failure.update_all', 'daily.overview.read', 'home.read',
-  ...Object.values(communityPages).map(page => page.permission)]
+const defaults = [...own, 'ci.failure.update_all', 'daily.overview.read', 'home.read', 'home.metrics',
+  ...Object.values(communityPages).map(page => page.permission).filter(code => code !== 'ci.report.summary')]
 
 describe('community failure tracking', () => {
   it('lands on the overview without granting access to CI or Daily details', () => {
     const can = permissionCheck(defaults)
     expect(firstAllowedPage(can)).toBe('/')
-    expect(firstAllowedPage(can, '/ci')).toBe('/ci/daily-report')
+    expect(firstAllowedPage(can, '/ci')).toBe('/ci/nightly-cases')
+    expect(canVisit('/ci/daily-report', can)).toBe(false)
+    expect(canVisit('/ci/daily-report', permissionCheck([...defaults, 'ci.report.summary']))).toBe(true)
     expect(canVisit('/daily-pipeline/overview', can)).toBe(true)
     expect(canVisit('/daily-pipeline/collection/runs/1', can)).toBe(false)
     expect(canVisit('/ci/runs/1', can)).toBe(false)

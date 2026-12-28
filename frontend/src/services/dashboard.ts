@@ -1,5 +1,6 @@
 import api from './api'
 import type { CIResult } from './ci'
+import type { DailyDataResponse } from './dailySummary'
 
 export interface WorkflowLatestResult {
   workflow_name: string
@@ -29,4 +30,20 @@ export async function getWorkflowLatestResults() {
 
 export async function getModelLatestResults() {
   return (await api.get<ModelLatestResult[]>('/models/latest-results')).data
+}
+
+export type OverviewActivity = Pick<DailyDataResponse, 'date' | 'counts' | 'has_data'>
+export type OverviewStatus = {
+  database: { connected: boolean }
+  scheduler: { running: boolean; tasks: { ci_sync: { next_sync: string | null } } }
+  timestamp: string
+}
+
+// 总览授权只请求看板投影，不能借用完整项目、系统状态等接口。
+export const overview = {
+  workflows: async () => (await api.get<WorkflowLatestResult[]>('/community/overview/workflows')).data,
+  models: async () => (await api.get<ModelLatestResult[]>('/community/overview/models')).data,
+  status: async () => (await api.get<OverviewStatus>('/community/overview/status')).data,
+  activity: async (project: 'ascend' | 'vllm') =>
+    (await api.get<OverviewActivity>(`/community/overview/activity/${project}`)).data,
 }

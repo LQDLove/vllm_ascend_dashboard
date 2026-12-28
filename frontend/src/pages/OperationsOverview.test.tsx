@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router-dom'
 import { expect, it } from 'vitest'
 import type { ModelLatestResult, WorkflowLatestResult } from '../services/dashboard'
+import { formatTimezone } from '../utils/timezone'
 import Dashboard from './Dashboard'
 
 const allPermissions = [
@@ -22,8 +23,23 @@ function renderOverview(workflows: WorkflowLatestResult[], models: ModelLatestRe
     database: { connected: true }, scheduler: { running: false },
     timestamp: '2026-12-20T04:00:00Z',
   })
-  const date = dayjs().subtract(1, 'day').format('YYYY-MM-DD')
+  client.setQueryData(['overview', 'workflows'], [{
+    workflow_name: 'Public-CI', hardware: 'A3',
+    latest_run: { run_id: 42, status: 'completed', conclusion: 'failure', duration_seconds: 75 },
+  }])
+  client.setQueryData(['overview', 'models'], [{
+    model_id: 7, model_name: 'Public-Model', report_id: 2, status: 'success', accuracy: 0.97,
+  }])
+  client.setQueryData(['overview', 'status'], {
+    database: { connected: true }, scheduler: { running: true, tasks: { ci_sync: { next_sync: null } } },
+    timestamp: '2026-12-20T04:00:00Z',
+  })
+  client.setQueryData(['community', 'pull-requests'], [{ state: 'open' }])
+  const date = formatTimezone(dayjs().subtract(1, 'day'), 'YYYY-MM-DD')
   for (const project of ['ascend', 'vllm']) {
+    client.setQueryData(['overview', 'activity', project, date], {
+      date, counts: { prs: 59, issues: 58, commits: 57 }, has_data: true,
+    })
     client.setQueryData(['daily-data', project, date], {
       counts: { prs: 9, issues: 8, commits: 17 }, has_data: true,
     })
@@ -87,6 +103,8 @@ it('restores the summary, individual runs, model reports and both community proj
   expect(html).toContain('通过 1')
   expect(html).toContain('异常 1')
   expect(html).toContain('共 1 个')
+  expect(html).toContain('>17<')
+  expect(html).toMatch(/<time dateTime="\d{4}-\d\d-\d\d">/)
   expect(html).toContain('快捷工作台')
   expect(html).toContain('ws-page-header')
   expect(html).toContain('ws-kpi-band')
@@ -100,9 +118,33 @@ it('uses just permitted summaries even when cached full results exist', () => {
   expect(html).toContain('CI 运行成功')
   expect(html).toContain('最近运行 · 共 2 条')
   expect(html).toContain('href="/ci/workflow-status"')
-  expect(html).not.toMatch(/Restricted-CI|模型验证|暂无可展示|\/ci\/runs\//)
+  expect(html).not.toMatch(/Restricted-CI|Public-CI|Public-Model|核心服务正常|模型验证|暂无可展示|\/ci\/runs\//)
   const full = renderOverview([], [], [...allPermissions, 'ci.workflow.summary', 'model.summary'])
   expect(full).not.toContain('社区概览')
+})
+
+it('shows the full overview without opening reports, details or privileged cached data', () => {
+  const html = renderOverview([{ workflow_name: 'Restricted-CI', hardware: 'A3', latest_run: null }], [],
+    ['home.read', 'home.metrics', 'ci.workflow.summary', 'model.summary', 'pr.summary', 'project.summary'])
+  for (const fragment of ['核心服务正常', 'CI 健康度', 'Public-CI', '1 个交付风险', '模型最新结果',
+    'Public-Model', '97.00%', '社区项目动态', 'vLLM Ascend', '>59<', '开放的 PR',
+    'href="/ci/workflow-status"', 'href="/models"', 'href="/pr-pipeline"']) {
+    expect(html).toContain(fragment)
+  }
+  expect(html).not.toMatch(/Restricted-CI|调度已暂停|最近运行 · 共|综合报告|开始诊断|\/ci\/runs\/|\/models\/7|\/github-activity\//)
+})
+
+it('keeps overview metrics independent of access to destination pages', () => {
+  const rights = ['home.read', 'home.metrics']
+  const html = renderOverview([], [], rights)
+  expect(html).toContain('Public-CI')
+  expect(html).toContain('Public-Model')
+  expect(html).not.toMatch(/href="\/(ci|models|pr-pipeline|github-activity)|开放的 PR/)
+  expect(renderOverview([], [], [...rights, 'ci.report.summary'])).toContain('href="/ci/daily-report"')
+  expect(renderOverview([], [], ['home.metrics'])).not.toContain('Public-CI')
+  const combined = renderOverview([], [], [...rights, 'ci.workflow.read'])
+  expect(combined).not.toContain('Public-CI')
+  expect(combined).toContain('Public-Model')
 })
 
 it('does not render cached module data or shortcuts after permissions are revoked', () => {

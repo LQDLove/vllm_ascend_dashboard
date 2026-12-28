@@ -1,4 +1,8 @@
 {
+  "GET /api/v1/community/overview/workflows": "home.metrics",
+  "GET /api/v1/community/overview/models": "home.metrics",
+  "GET /api/v1/community/overview/status": "home.metrics",
+  "GET /api/v1/community/overview/activity/{project}": "home.metrics",
   "GET /api/v1/community/project": "project.summary",
   "GET /api/v1/community/pull-requests": "pr.summary",
   "GET /api/v1/community/ci-report": "ci.report.summary",
