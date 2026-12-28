@@ -92,12 +92,9 @@ function ImageVersionCard({
       <div
         style={{
           display: 'grid',
-          gap: singleLine ? 20 : 10,
+          gap: 10,
           fontSize: 14,
           lineHeight: 1.8,
-          ...(singleLine
-            ? { gridTemplateColumns: 'minmax(320px, 430px) minmax(0, 1fr)', alignItems: 'start' }
-            : {}),
         }}
       >
         <div style={{ display: 'grid', gap: 10, minWidth: 0 }}>
