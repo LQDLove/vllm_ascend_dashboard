@@ -5391,6 +5391,10 @@ function ThirdPartyTab({
           branch={branch}
           onNavigate={setActiveTab}
           onOpenAiEvaluation={onOpenAiEvaluation}
+          onOpenRun={(runId) => {
+            setSelectedRunId(runId)
+            setActiveTab('inspection')
+          }}
         />
       ) : null,
     },
