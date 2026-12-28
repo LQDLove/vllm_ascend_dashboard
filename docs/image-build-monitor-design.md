@@ -159,6 +159,17 @@
 
 本地 `.env.local` 中的 `GITHUB_TOKEN` 必须有效。Token 失效时仅开发环境（`DEBUG=true`）会降级为匿名访问公开仓库；匿名访问共享出口 IP 很容易触发 60 次/小时限流。因此本地验证请通过「管理 → 系统配置 → 编辑 GitHub」配置有效 Token。
 
+### 本地示例数据
+
+本地查看卡片样式可使用独立的示例数据脚本，不影响真实监控目标：
+
+```bash
+cd backend
+uv run python ../database/seed_image_build_monitor_demo.py
+```
+
+脚本会创建隔离的示例构建目标、归档批次和 presmoke 构建记录，覆盖四种芯片、Ubuntu/openEuler 镜像、公共与内部镜像源以及全绿的 Nightly 冒烟配套。
+
 ### Cron 可视化配置
 
 新增/编辑监控目标时，Cron 输入框右侧提供「可视化」按钮，支持：

@@ -33,6 +33,7 @@ docker compose -f deploy/compose/dev/compose.yml down
 
 ```powershell
 docker compose --env-file .env.local -f deploy/compose/dev/compose.yml exec -T backend python database/seed_local_demo.py
+docker compose --env-file .env.local -f deploy/compose/dev/compose.yml exec -T backend python database/seed_image_build_monitor_demo.py
 ```
 
 脚本只更新自己创建的演示记录，不会清空本地数据库。

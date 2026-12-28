@@ -135,6 +135,7 @@ Windows 下最省事的启动方式是：
 
 ```powershell
 docker compose --env-file .env.local -f deploy/compose/dev/compose.yml exec -T backend python database/seed_local_demo.py
+docker compose --env-file .env.local -f deploy/compose/dev/compose.yml exec -T backend python database/seed_image_build_monitor_demo.py
 ```
 
 ## 📊 开发计划

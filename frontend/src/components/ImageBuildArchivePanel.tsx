@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import dayjs from 'dayjs'
 import { useQuery } from '@tanstack/react-query'
 import {
@@ -7,13 +7,15 @@ import {
   Card,
   Collapse,
   Empty,
+  Segmented,
   Space,
   Spin,
   Tag,
   Tooltip,
   Typography,
+  message,
 } from 'antd'
-import { LinkOutlined, ReloadOutlined } from '@ant-design/icons'
+import { CopyOutlined, DownOutlined, LinkOutlined, ReloadOutlined, UpOutlined } from '@ant-design/icons'
 
 import {
   getLineage,
@@ -60,55 +62,67 @@ function statusLabel(status: string | null | undefined) {
   return labels[value] || status || '未执行'
 }
 
-function ImageVersionCard({ image }: { image: MonitorPublicationImage }) {
+function ImageVersionCard({
+  image,
+  singleLine = false,
+}: {
+  image: MonitorPublicationImage
+  singleLine?: boolean
+}) {
   const commits = Object.entries(image.commits || {}).filter(([, sha]) => !!sha)
   const sources = image.sources || []
   return (
     <Card
       size="small"
       style={{ border: '1px solid var(--border-subtle)', background: 'var(--surface-subtle)' }}
-      styles={{ body: { padding: 12 } }}
+      styles={{ body: { padding: '12px 14px' } }}
     >
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
         <Space wrap size={6}>
           <Tag color={image.layer.toLowerCase() === 'nightly' ? 'blue' : 'default'}>{image.layer}</Tag>
-          <Tag>{image.chip}</Tag>
-          <Tag>{image.os}</Tag>
+          <Text strong style={{ fontSize: 13 }}>{image.chip} · {image.os}</Text>
         </Space>
         {image.stable_tag && (
-          <Text type="secondary" style={{ fontSize: 12 }}>
+          <Text type="secondary" style={{ fontSize: 12.5 }}>
             稳定标签 <Text code copyable style={{ fontSize: 12 }}>{image.stable_tag}</Text>
           </Text>
         )}
       </div>
-      <div style={{ display: 'grid', gap: 6 }}>
+      <div style={{ display: 'grid', gap: 8, fontSize: 13, lineHeight: 1.7 }}>
         <div>
-          <Text type="secondary" style={{ marginRight: 8 }}>构建标签</Text>
+          <Text type="secondary" style={{ display: 'inline-block', width: 72 }}>构建标签</Text>
           <Text code copyable>{image.tag}</Text>
         </div>
         <div>
-          <Text type="secondary" style={{ marginRight: 8 }}>Digest</Text>
+          <Text type="secondary" style={{ display: 'inline-block', width: 72 }}>Digest</Text>
           <Text code copyable>{image.digest}</Text>
         </div>
         {sources.length > 0 ? (
           <div>
-            <Text type="secondary" style={{ display: 'block', marginBottom: 4 }}>Docker 拉取命令</Text>
-            <div style={{ display: 'grid', gap: 5 }}>
+            <Text type="secondary" style={{ display: 'block', marginBottom: 6 }}>Docker 拉取命令</Text>
+            <div style={{ display: 'grid', gap: 7 }}>
               {sources.map((source) => (
                 <div
                   key={`${source.key}-${source.address}`}
-                  style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}
+                  style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}
                 >
                   <Tag
                     color={source.visibility === 'internal' ? 'purple' : 'blue'}
-                    style={{ flexShrink: 0, marginInlineEnd: 0 }}
+                    style={{ flexShrink: 0, marginInlineEnd: 0, minWidth: 104, textAlign: 'center' }}
                   >
                     {source.label}
                   </Tag>
                   <Text
                     code
                     copyable
-                    style={{ flex: 1, minWidth: 0, fontSize: 12, overflowWrap: 'anywhere' }}
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      fontSize: 12.5,
+                      ...(singleLine
+                        ? { whiteSpace: 'nowrap', overflowWrap: 'normal' }
+                        : { overflowWrap: 'anywhere' }),
+                    }}
                   >
                     {source.pull_command}
                   </Text>
@@ -121,7 +135,7 @@ function ImageVersionCard({ image }: { image: MonitorPublicationImage }) {
         )}
         {commits.length > 0 && (
           <div>
-            <Text type="secondary" style={{ marginRight: 8 }}>源码提交</Text>
+            <Text type="secondary" style={{ display: 'inline-block', width: 72 }}>源码提交</Text>
             <Space wrap size={6}>
               {commits.map(([arch, sha]) => (
                 <Tag key={arch} style={{ fontVariantNumeric: 'tabular-nums' }}>
@@ -136,53 +150,162 @@ function ImageVersionCard({ image }: { image: MonitorPublicationImage }) {
   )
 }
 
-export function ImageReferences({ images }: { images: MonitorPublicationImage[] }) {
+export function ImageReferences({
+  images,
+  singleLine = false,
+}: {
+  images: MonitorPublicationImage[]
+  singleLine?: boolean
+}) {
+  const [selectedOs, setSelectedOs] = useState<Record<string, string>>({})
+  const groups = useMemo(() => {
+    const order: Record<string, number> = { a2: 0, a3: 1, '310p': 2, a5: 3 }
+    const grouped = new Map<string, Map<string, MonitorPublicationImage[]>>()
+    for (const image of images) {
+      const chip = image.chip || '-'
+      const os = image.os || '-'
+      const byOs = grouped.get(chip) ?? new Map<string, MonitorPublicationImage[]>()
+      const list = byOs.get(os) ?? []
+      list.push(image)
+      byOs.set(os, list)
+      grouped.set(chip, byOs)
+    }
+    return Array.from(grouped.entries())
+      .sort(([left], [right]) => (order[left.toLowerCase()] ?? 99) - (order[right.toLowerCase()] ?? 99))
+      .map(([chip, byOs]) => {
+        const osList = Array.from(byOs.keys()).sort((left, right) => {
+          if (left.toLowerCase() === 'ubuntu') return -1
+          if (right.toLowerCase() === 'ubuntu') return 1
+          return left.localeCompare(right)
+        })
+        return { chip, byOs, osList }
+      })
+  }, [images])
+
   if (!images.length) {
     return <Text type="secondary">未获取到镜像发布信息</Text>
   }
-  const nightly = images.filter((image) => image.layer.toLowerCase() === 'nightly')
-  const base = images.filter((image) => image.layer.toLowerCase() !== 'nightly')
   return (
-    <Space direction="vertical" size={12} style={{ width: '100%' }}>
-      {nightly.map((image) => (
-        <ImageVersionCard
-          key={`${image.layer}-${image.chip}-${image.os}-${image.tag}`}
-          image={image}
-        />
-      ))}
-      {base.length > 0 && (
-        <Collapse
-          size="small"
-          defaultActiveKey={nightly.length ? [] : ['base']}
-          items={[
-            {
-              key: 'base',
-              label: `基础镜像（${base.length}）`,
-              children: (
-                <Space direction="vertical" size={10} style={{ width: '100%' }}>
-                  {base.map((image) => (
+    <Space direction="vertical" size={14} style={{ width: '100%' }}>
+      {groups.map(({ chip, byOs, osList }) => {
+        const activeOs = (
+          selectedOs[chip] && osList.includes(selectedOs[chip])
+            ? selectedOs[chip]
+            : osList[0]
+        )
+        const osImages = byOs.get(activeOs) || []
+        const nightly = osImages.filter((image) => image.layer.toLowerCase() === 'nightly')
+        const base = osImages.filter((image) => image.layer.toLowerCase() !== 'nightly')
+        return (
+          <Card
+            key={chip}
+            size="small"
+            style={{ border: '1px solid var(--border-subtle)' }}
+            styles={{ body: { padding: 14 }, header: { paddingInline: 14 } }}
+            title={
+              <Space size={8}>
+                <Text strong style={{ fontSize: 14 }}>{chip}</Text>
+                <Tag color="blue">{osImages.length} 个镜像</Tag>
+              </Space>
+            }
+            extra={
+              osList.length > 1 ? (
+                <Segmented
+                  size="small"
+                  value={activeOs}
+                  options={osList}
+                  onChange={(value) => setSelectedOs((previous) => ({
+                    ...previous,
+                    [chip]: String(value),
+                  }))}
+                />
+              ) : (
+                <Tag>{activeOs}</Tag>
+              )
+            }
+          >
+            <Space direction="vertical" size={12} style={{ width: '100%' }}>
+              {nightly.length > 0
+                ? nightly.map((image) => (
                     <ImageVersionCard
                       key={`${image.layer}-${image.chip}-${image.os}-${image.tag}`}
                       image={image}
+                      singleLine={singleLine}
                     />
-                  ))}
-                </Space>
-              ),
-            },
-          ]}
-        />
-      )}
+                  ))
+                : null}
+              {base.length > 0 && (
+                <Collapse
+                  size="small"
+                  defaultActiveKey={nightly.length ? [] : ['base']}
+                  items={[
+                    {
+                      key: 'base',
+                      label: `基础镜像（${base.length}）`,
+                      children: (
+                        <Space direction="vertical" size={10} style={{ width: '100%' }}>
+                          {base.map((image) => (
+                            <ImageVersionCard
+                              key={`${image.layer}-${image.chip}-${image.os}-${image.tag}`}
+                              image={image}
+                              singleLine={singleLine}
+                            />
+                          ))}
+                        </Space>
+                      ),
+                    },
+                  ]}
+                />
+              )}
+            </Space>
+          </Card>
+        )
+      })}
     </Space>
   )
 }
 
 function smokeRunTooltip(run: LineageSmokeRun) {
   return (
-    <div style={{ fontSize: 12, lineHeight: 1.7 }}>
+    <div style={{ fontSize: 12, lineHeight: 1.7, whiteSpace: 'nowrap' }}>
       <div>{run.workflow_name} · {fmtTime(run.created_at)}</div>
       <div>镜像标签：{run.image_tag || '未绑定'}</div>
       <div>镜像 Digest：{run.image_digest || '-'}</div>
       <div>镜像地址：{run.image_ref || '-'}</div>
+    </div>
+  )
+}
+
+async function copyToClipboard(text: string) {
+  try {
+    await navigator.clipboard.writeText(text)
+    message.success('已复制')
+  } catch {
+    message.error('复制失败，请手动复制')
+  }
+}
+
+function SmokeBindingRow({ label, value }: { label: string; value: string | null | undefined }) {
+  if (!value) return null
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, whiteSpace: 'nowrap' }}>
+      <Text type="secondary" style={{ flexShrink: 0, width: 52, fontSize: 12 }}>{label}</Text>
+      <Tooltip
+        title={value}
+        overlayStyle={{ maxWidth: 'none' }}
+      >
+        <div style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+          <Text code style={{ fontSize: 12, whiteSpace: 'nowrap' }}>{value}</Text>
+        </div>
+      </Tooltip>
+      <Button
+        type="text"
+        size="small"
+        icon={<CopyOutlined />}
+        aria-label={`复制${label}`}
+        onClick={() => copyToClipboard(value)}
+        style={{ flexShrink: 0, padding: 0, width: 20, height: 20 }}
+      />
     </div>
   )
 }
@@ -214,7 +337,14 @@ function SmokeRunTag({ run }: { run: LineageSmokeRun }) {
   ) : (
     tag
   )
-  return <Tooltip title={smokeRunTooltip(run)}>{wrapped}</Tooltip>
+  return (
+    <Tooltip
+      title={smokeRunTooltip(run)}
+      overlayStyle={{ maxWidth: 'none' }}
+    >
+      {wrapped}
+    </Tooltip>
+  )
 }
 
 function SmokePairing({ runs }: { runs: LineageSmokeRun[] }) {
@@ -225,8 +355,8 @@ function SmokePairing({ runs }: { runs: LineageSmokeRun[] }) {
     <div
       style={{
         display: 'grid',
-        gap: 8,
-        gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))',
+        gap: 10,
+        gridTemplateColumns: 'repeat(auto-fit, minmax(330px, 1fr))',
       }}
     >
       {runs.map((run) => (
@@ -238,13 +368,14 @@ function SmokePairing({ runs }: { runs: LineageSmokeRun[] }) {
             padding: '10px 12px',
             background: 'var(--surface-subtle)',
             minWidth: 0,
+            overflow: 'hidden',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-            <Space size={6} wrap>
-              <Text strong>{run.workflow_name}</Text>
-              {run.image_target && <Tag>{run.image_target}</Tag>}
-              <SmokeRunTag run={run} />
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, minWidth: 0, whiteSpace: 'nowrap' }}>
+            <Space size={6} style={{ minWidth: 0, overflow: 'hidden' }}>
+              <Text strong ellipsis style={{ minWidth: 0 }}>{run.workflow_name}</Text>
+              {run.image_target && <Tag style={{ flexShrink: 0 }}>{run.image_target}</Tag>}
+              <span style={{ flexShrink: 0 }}><SmokeRunTag run={run} /></span>
             </Space>
             {run.url && (
               <Button
@@ -253,33 +384,20 @@ function SmokePairing({ runs }: { runs: LineageSmokeRun[] }) {
                 icon={<LinkOutlined />}
                 href={run.url}
                 target="_blank"
-                style={{ padding: 0 }}
+                style={{ padding: 0, flexShrink: 0 }}
               >
                 GitHub
               </Button>
             )}
           </div>
-          <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginTop: 4 }}>
+          <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginTop: 5, whiteSpace: 'nowrap' }}>
             {run.github_run_id ? `#${run.github_run_id} · ${fmtTime(run.created_at)}` : '未发现定时运行'}
           </div>
-          {run.image_tag && (
-            <div style={{ marginTop: 4, fontSize: 12 }}>
-              <Text type="secondary">镜像标签 </Text>
-              <Text code copyable style={{ fontSize: 12 }}>{run.image_tag}</Text>
-            </div>
-          )}
-          {run.image_digest && (
-            <div style={{ marginTop: 2, fontSize: 12, overflowWrap: 'anywhere' }}>
-              <Text type="secondary">Digest </Text>
-              <Text code copyable style={{ fontSize: 12 }}>{run.image_digest}</Text>
-            </div>
-          )}
-          {run.image_ref && (
-            <div style={{ marginTop: 2, fontSize: 12, overflowWrap: 'anywhere' }}>
-              <Text type="secondary">镜像地址 </Text>
-              <Text code copyable style={{ fontSize: 12 }}>{run.image_ref}</Text>
-            </div>
-          )}
+          <div style={{ display: 'grid', gap: 4, marginTop: 8 }}>
+            <SmokeBindingRow label="镜像标签" value={run.image_tag} />
+            <SmokeBindingRow label="Digest" value={run.image_digest} />
+            <SmokeBindingRow label="镜像地址" value={run.image_ref} />
+          </div>
         </div>
       ))}
     </div>
@@ -304,9 +422,11 @@ interface BatchCardProps {
   batch: LineageBatch
   group: LineageGroup
   archivedAt?: string | null
+  defaultOpen?: boolean
 }
 
-function BatchCard({ batch, group, archivedAt }: BatchCardProps) {
+function BatchCard({ batch, group, archivedAt, defaultOpen = false }: BatchCardProps) {
+  const [open, setOpen] = useState(defaultOpen)
   const publication = batch.publication
   const images = publication?.images || []
   return (
@@ -327,6 +447,9 @@ function BatchCard({ batch, group, archivedAt }: BatchCardProps) {
             allGreen={batch.all_green}
             buildStatus={batch.build_run.status}
           />
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            {images.length} 镜像 · {batch.smoke_runs.filter((item) => item.success).length}/{batch.smoke_runs.length} 冒烟
+          </Text>
         </Space>
       }
       extra={
@@ -341,9 +464,18 @@ function BatchCard({ batch, group, archivedAt }: BatchCardProps) {
               GitHub Run
             </Button>
           )}
+          <Button
+            size="small"
+            icon={open ? <UpOutlined /> : <DownOutlined />}
+            onClick={() => setOpen((value) => !value)}
+          >
+            {open ? '收起' : '展开'}
+          </Button>
         </Space>
       }
     >
+      {open && (
+        <>
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 14 }}>
         <Space wrap size={6}>
           <Text strong>#{batch.build_run.github_run_id}</Text>
@@ -408,6 +540,8 @@ function BatchCard({ batch, group, archivedAt }: BatchCardProps) {
         </Text>
       </div>
       <SmokePairing runs={batch.smoke_runs} />
+        </>
+      )}
     </Card>
   )
 }
@@ -522,8 +656,13 @@ export default function ImageBuildArchivePanel({
           {lineageQuery.isLoading ? (
             <div style={{ padding: '32px 0', textAlign: 'center' }}><Spin /></div>
           ) : overviewItems.length ? (
-            overviewItems.map(({ group, batch }) => (
-              <BatchCard key={`${group.build_target_id}-${batch.build_run.github_run_id}`} group={group} batch={batch} />
+            overviewItems.map(({ group, batch }, index) => (
+              <BatchCard
+                key={`${group.build_target_id}-${batch.build_run.github_run_id}`}
+                group={group}
+                batch={batch}
+                defaultOpen={index === 0}
+              />
             ))
           ) : (
             <Empty description="所选时间范围内暂无镜像构建记录" />
@@ -562,7 +701,7 @@ export default function ImageBuildArchivePanel({
         {archivesQuery.isLoading ? (
           <div style={{ padding: '32px 0', textAlign: 'center' }}><Spin /></div>
         ) : archiveItems.length ? (
-          archiveItems.map((record) => {
+          archiveItems.map((record, index) => {
             const { group, batch } = archiveToBatchCard(record)
             return (
               <BatchCard
@@ -570,6 +709,7 @@ export default function ImageBuildArchivePanel({
                 group={group}
                 batch={batch}
                 archivedAt={record.archived_at}
+                defaultOpen={index === 0}
               />
             )
           })
