@@ -57,6 +57,7 @@ async def dismiss_todo(
     key: str,
     dismissed_by: str | None = None,
     ttl_days: int = 7,
+    item_snapshot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     key = key.strip()
     if not key:
@@ -79,6 +80,19 @@ async def dismiss_todo(
         "dismissed_at": now.isoformat(),
         "expires_at": expires_at.isoformat(),
     }
+    if isinstance(item_snapshot, dict):
+        item["item"] = {
+            key_name: item_snapshot.get(key_name)
+            for key_name in (
+                "type",
+                "severity",
+                "title",
+                "description",
+                "target",
+                "component",
+                "run_id",
+            )
+        }
     items = [existing for existing in items if existing.get("key") != key]
     items.insert(0, item)
     items = items[:MAX_ITEMS]
@@ -92,3 +106,22 @@ async def dismiss_todo(
         row.config_value = items
     await db.commit()
     return item
+
+
+async def restore_todo(db: AsyncSession, *, key: str) -> bool:
+    key = key.strip()
+    if not key:
+        raise ValueError("待办标识不能为空")
+    row = (await db.execute(
+        select(ProjectDashboardConfig).where(
+            ProjectDashboardConfig.config_key == CONFIG_KEY
+        )
+    )).scalar_one_or_none()
+    items = _load_items(row)
+    remaining = [item for item in items if item.get("key") != key]
+    if len(remaining) == len(items):
+        return False
+    if row is not None:
+        row.config_value = remaining
+        await db.commit()
+    return True

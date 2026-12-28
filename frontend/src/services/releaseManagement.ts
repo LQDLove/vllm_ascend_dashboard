@@ -2280,6 +2280,19 @@ export interface ThirdPartyModuleOverview {
   }>
   todo_counts?: Record<string, number>
   dismissed_todo_count?: number
+  dismissed_todo_items?: Array<{
+    key: string
+    dismissed_by?: string
+    dismissed_at?: string
+    expires_at?: string
+    type?: string
+    severity?: string
+    title?: string
+    description?: string | null
+    target?: string
+    component?: string | null
+    run_id?: number | null
+  }>
   dependency: {
     matrix_total: number
     matrix_status: Record<string, number>
@@ -2317,10 +2330,22 @@ export const getThirdPartyModuleOverview = async (
   return response.data
 }
 
-export const dismissThirdPartyOverviewTodo = async (key: string, ttlDays = 7) => {
+export const dismissThirdPartyOverviewTodo = async (
+  key: string,
+  ttlDays = 7,
+  item?: NonNullable<ThirdPartyModuleOverview['todo_items']>[number],
+) => {
   const response = await api.post(
     '/release-management/third-party/module-overview/dismiss-todo',
-    { key, ttl_days: ttlDays },
+    { key, ttl_days: ttlDays, item },
+  )
+  return response.data
+}
+
+export const restoreThirdPartyOverviewTodo = async (key: string) => {
+  const response = await api.post(
+    '/release-management/third-party/module-overview/restore-todo',
+    { key },
   )
   return response.data
 }

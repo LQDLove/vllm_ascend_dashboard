@@ -25,6 +25,7 @@ import {
 import {
   ClockCircleOutlined,
   CodeOutlined,
+  DownloadOutlined,
   EyeOutlined,
   PlayCircleOutlined,
   ReloadOutlined,
@@ -636,6 +637,7 @@ function HistoryTable({
   })
   const [pageSize, setPageSize] = useState(20)
   const [dateRangeFilter, setDateRangeFilter] = useState<[Dayjs | null, Dayjs | null] | null>(null)
+  const [exporting, setExporting] = useState(false)
   const [viewingEv, setViewingEv] = useState<AIEvaluationSummary | null>(null)
   const [viewLoading, setViewLoading] = useState(false)
   const [viewDetail, setViewDetail] = useState<AIEvaluation | null>(null)
@@ -705,6 +707,70 @@ function HistoryTable({
       }
     } catch {
       message.error('加载评估详情失败')
+    }
+  }
+
+  const handleExportHistory = async () => {
+    setExporting(true)
+    try {
+      const rows: AIEvaluationSummary[] = []
+      let pageNo = 1
+      let total = 0
+      for (let i = 0; i < 20; i += 1) {
+        const result = await listEvaluations(workflowId, pageNo, 100, {
+          evaluation_type: evaluationType,
+          start_date: dateRangeFilter?.[0]?.format('YYYY-MM-DD'),
+          end_date: dateRangeFilter?.[1]?.format('YYYY-MM-DD'),
+        })
+        rows.push(...result.evaluations)
+        total = result.total
+        if (rows.length >= total || result.evaluations.length < 100) break
+        pageNo += 1
+      }
+      const escape = (value: unknown) => `"${String(value ?? '').replace(/"/g, '""')}"`
+      const csvRows: unknown[][] = [
+        [
+          'ID',
+          '评估类型',
+          '工作流',
+          '评估周期开始',
+          '评估周期结束',
+          '可信度评分',
+          '信任等级',
+          '可上线',
+          '覆盖次数',
+          '模型',
+          '生成人',
+          '生成时间',
+        ],
+        ...rows.map((row) => [
+          row.id,
+          row.evaluation_type === 'release_readiness' ? '发布就绪评估' : '可信度评估',
+          workflows.find((item) => item.id === row.workflow_id)?.workflow_name || `#${row.workflow_id}`,
+          row.period_start || '',
+          row.period_end || '',
+          row.trust_score ?? '',
+          row.trust_level || '',
+          row.production_ready ? '是' : '否',
+          row.run_count,
+          row.llm_model || '',
+          row.generated_by || '',
+          row.generated_at || '',
+        ]),
+      ]
+      const csv = csvRows.map((row) => row.map(escape).join(',')).join('\n')
+      const blob = new Blob([`\ufeff${csv}`], { type: 'text/csv;charset=utf-8;' })
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `ai_evaluations_${evaluationType}_${new Date().toISOString().slice(0, 10)}.csv`
+      link.click()
+      URL.revokeObjectURL(url)
+      message.success(`已导出 ${rows.length} 条评估记录`)
+    } catch {
+      message.error('导出评估历史失败')
+    } finally {
+      setExporting(false)
     }
   }
 
@@ -831,6 +897,13 @@ function HistoryTable({
               }}
               style={{ width: 260 }}
             />
+            <Button
+              icon={<DownloadOutlined />}
+              loading={exporting}
+              onClick={() => void handleExportHistory()}
+            >
+              导出 CSV
+            </Button>
             <Button icon={<ReloadOutlined />} onClick={() => { void loadData() }}>
               刷新
             </Button>

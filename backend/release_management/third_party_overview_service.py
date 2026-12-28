@@ -219,9 +219,22 @@ async def get_third_party_module_overview(
         item["key"] = (
             f"{workflow_id}:{branch or '*'}:{item['type']}:{identity}"
         )
+    active_dismissals = await list_active_dismissals(db)
     dismissed = {
-        str(item.get("key")) for item in await list_active_dismissals(db)
+        str(item.get("key")) for item in active_dismissals
     }
+    prefix = f"{workflow_id}:{branch or '*'}:"
+    dismissed_todo_items = [
+        {
+            "key": item.get("key"),
+            "dismissed_by": item.get("dismissed_by"),
+            "dismissed_at": item.get("dismissed_at"),
+            "expires_at": item.get("expires_at"),
+            **(item.get("item") or {}),
+        }
+        for item in active_dismissals
+        if str(item.get("key") or "").startswith(prefix)
+    ]
     before_dismiss = len(todo_items)
     todo_items = [
         item for item in todo_items if item["key"] not in dismissed
@@ -299,6 +312,7 @@ async def get_third_party_module_overview(
         "todo_items": todo_items,
         "todo_counts": todo_counts,
         "dismissed_todo_count": dismissed_count,
+        "dismissed_todo_items": dismissed_todo_items,
         "dependency": {
             "matrix_total": len(matrix),
             "matrix_status": matrix_status,

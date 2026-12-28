@@ -950,7 +950,25 @@ async def dismiss_third_party_overview_todo(
             key=str(data.get("key") or ""),
             dismissed_by=getattr(current_user, "username", None),
             ttl_days=int(data.get("ttl_days") or 7),
+            item_snapshot=data.get("item") if isinstance(data.get("item"), dict) else None,
         )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/release-management/third-party/module-overview/restore-todo")
+async def restore_third_party_overview_todo(
+    db: DbSession,
+    current_user: CurrentUser,
+    data: dict = Body(...),
+):
+    from release_management.third_party_todo_store import restore_todo
+
+    try:
+        restored = await restore_todo(db, key=str(data.get("key") or ""))
+        if not restored:
+            raise HTTPException(404, "忽略记录不存在")
+        return {"restored": True}
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
