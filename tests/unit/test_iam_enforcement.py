@@ -17,6 +17,7 @@ from api.main import create_app
 from api.v1 import ci, community_overview
 from iam import guard
 from iam.catalog import PERMISSIONS, REQUIRED, ROUTE_PERMISSIONS, builtin_permissions
+from image_build_monitor.service import ImageBuildMonitorService
 
 OVERVIEW_ROUTES = {
     "GET /api/v1/community/overview/workflows",
@@ -117,6 +118,41 @@ def test_member_overview_does_not_grant_report_or_source_details(monkeypatch):
         for route in OVERVIEW_ROUTES:
             path = route.split()[1].format(project="ascend")
             assert client.get(path).status_code == 403, path
+
+
+def test_publication_read_does_not_fetch_or_write_without_refresh(monkeypatch):
+    app = create_app()
+    actor = SimpleNamespace(id=10, role="user", username="viewer", is_active=True)
+    run = SimpleNamespace(run_attempt=2)
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = run
+    db = SimpleNamespace(
+        get=AsyncMock(return_value=SimpleNamespace(id=1, release_workflow_id=1, target_kind="build")),
+        execute=AsyncMock(return_value=result), commit=AsyncMock(),
+    )
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[get_current_user] = lambda: actor
+    monkeypatch.setattr(guard, "get_current_user", AsyncMock(return_value=actor))
+    access = {"permissions": sorted(builtin_permissions("user")), "authorization_version": "v1"}
+    monkeypatch.setattr(guard, "effective_access", AsyncMock(return_value=access))
+    cached = AsyncMock(return_value=None)
+    fetch = AsyncMock(return_value=None)
+    monkeypatch.setattr(ImageBuildMonitorService, "_get_publication_row", cached)
+    monkeypatch.setattr(ImageBuildMonitorService, "_ensure_publication", fetch)
+    client = TestClient(app, headers={"Authorization": "Bearer unit-test"})
+    path = "/api/v1/image-build-monitor/targets/1/runs/42/publication"
+    assert client.get(path).status_code == 403
+    access["permissions"] = ["image.monitor.read"]
+    assert client.get(path).json() == {"publication": None}
+    cached.assert_awaited_once_with(1, 42, 2)
+    assert client.get(path + "?force=true").status_code == 403
+    fetch.assert_not_awaited()
+    db.commit.assert_not_awaited()
+    access["permissions"].append("image.monitor.refresh")
+    assert client.get(path + "?force=true").status_code == 200
+    fetch.assert_awaited_once()
+    assert fetch.await_args.kwargs == {"force": True}
+    db.commit.assert_awaited_once()
 
 
 def test_business_routes_reject_anonymous_and_zero_permissions(monkeypatch):
