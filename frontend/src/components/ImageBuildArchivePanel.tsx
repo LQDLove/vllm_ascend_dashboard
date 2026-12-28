@@ -123,30 +123,40 @@ function ImageVersionCard({
           {sources.length > 0 ? (
             <>
               <Text type="secondary" style={{ display: 'block', marginBottom: 8, fontSize: 13.5 }}>Docker 拉取命令</Text>
-              <div style={{ display: 'grid', gridTemplateColumns: '170px minmax(0, 1fr)', gap: '9px 10px', alignItems: 'center' }}>
-                {sources.map((source) => (
-                  <Fragment key={`${source.key}-${source.address}`}>
-                    <Tag
-                      color={source.visibility === 'internal' ? 'purple' : 'blue'}
-                      style={{ width: '100%', marginInlineEnd: 0, textAlign: 'center' }}
-                    >
-                      {source.label}
-                    </Tag>
-                    <Text
-                      code
-                      copyable
-                      style={{
-                        minWidth: 0,
-                        fontSize: 13.5,
-                        ...(singleLine
-                          ? { whiteSpace: 'nowrap', overflowWrap: 'normal' }
-                          : { overflowWrap: 'anywhere' }),
-                      }}
-                    >
-                      {source.pull_command}
-                    </Text>
-                  </Fragment>
-                ))}
+              <div style={{ overflowX: 'auto', paddingBottom: 2 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: '170px minmax(0, 1fr)', gap: '9px 10px', alignItems: 'center', minWidth: 0 }}>
+                  {sources.map((source) => (
+                    <Fragment key={`${source.key}-${source.address}`}>
+                      <Tag
+                        color={source.visibility === 'internal' ? 'purple' : 'blue'}
+                        title={source.label}
+                        style={{
+                          display: 'block',
+                          width: '100%',
+                          marginInlineEnd: 0,
+                          textAlign: 'center',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {source.label}
+                      </Tag>
+                      <Text
+                        code
+                        copyable
+                        style={{
+                          minWidth: 0,
+                          fontSize: singleLine ? 13.5 : 13,
+                          whiteSpace: 'nowrap',
+                          overflowWrap: 'normal',
+                        }}
+                      >
+                        {source.pull_command}
+                      </Text>
+                    </Fragment>
+                  ))}
+                </div>
               </div>
             </>
           ) : (
@@ -201,7 +211,7 @@ export function ImageReferences({
         alignItems: 'start',
         gridTemplateColumns: singleLine
           ? '1fr'
-          : 'repeat(auto-fit, minmax(min(100%, 820px), 1fr))',
+          : 'repeat(auto-fit, minmax(min(100%, 1120px), 1fr))',
       }}
     >
       {groups.map(({ chip, byOs, osList }) => {
