@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { Alert, App, Button, Checkbox, DatePicker, Drawer, Flex, Form, Input, Select, Switch, Typography } from 'antd'
+import { Alert, App, Button, Checkbox, DatePicker, Drawer, Flex, Form, Input, Select, Switch } from 'antd'
+import { ArrowRightOutlined } from '@ant-design/icons'
 import { useQueryClient } from '@tanstack/react-query'
 import { previewChange, type Member, type MemberDraft, type Permission, type Role, type RoleDraft } from '../../services/iam'
 import { responseErrorText } from '../../utils/requestError'
@@ -19,6 +20,24 @@ interface Props {
 
 type Fields = Omit<RoleDraft, 'version'> & Omit<MemberDraft, 'authorization_version'>
 type Review = Awaited<ReturnType<typeof previewChange>> & { draft: RoleDraft | MemberDraft }
+
+// The footer button changes from Preview to Save. Don't leave keyboard focus there.
+function focusReview(heading: HTMLHeadingElement | null) {
+  if (!heading) return
+  heading.closest('.ant-drawer-body')?.scrollTo({ top: 0, behavior: 'instant' })
+  heading.focus({ preventScroll: true })
+}
+
+function ReviewField({ label, before, after }: { label: string; before?: string; after: string }) {
+  return (
+    <div className="iam-review-field">
+      <span>{label}</span>
+      {before !== undefined && before !== after
+        ? <><span>{before}</span><ArrowRightOutlined aria-label="调整为" /><strong>{after}</strong></>
+        : <span>{after}</span>}
+    </div>
+  )
+}
 
 export default function ChangeDrawer({ target, roles, catalog, onClose }: Props) {
   const { message } = App.useApp()
@@ -103,6 +122,7 @@ export default function ChangeDrawer({ target, roles, catalog, onClose }: Props)
       open
       width={member || remove ? 'min(100vw, 680px)' : 'min(100vw, 1024px)'}
       title={review ? '确认授权变更' : label}
+      styles={{ body: { paddingBlockStart: review ? 0 : undefined } }}
       onClose={onClose}
       closable={!busy}
       keyboard={!busy}
@@ -200,24 +220,34 @@ export default function ChangeDrawer({ target, roles, catalog, onClose }: Props)
         </Form.Item>
       </Form>
       {review && preview && (
-        <Flex vertical gap={16} style={{ overflowWrap: 'anywhere' }}>
-          <Typography.Title level={5}>{label} · 关联 {preview.affected_users} 人</Typography.Title>
-          {'role' in review.draft && member ? (
-            <>
-              <div>基础角色：{nameOf(member.role)} → {nameOf(review.draft.role)}</div>
-              <div>原附加角色：{listRoles(member.roles.filter((code) => code !== member.role), member.role_expirations)}</div>
-              <div>调整后角色：{listRoles(review.draft.roles, review.draft.role_expirations)}</div>
-              <div>Actions 专项授权：{member.actions_permission ? '已授权' : '未授权'} → {review.draft.actions_permission ? '已授权' : '未授权'}</div>
-            </>
-          ) : 'code' in review.draft && (
-            <div>角色：{review.draft.name}（{review.draft.code}）{review.draft.description && ` · ${review.draft.description}`}</div>
-          )}
-          <div>变更原因：{review.draft.reason}</div>
+        <div className="iam-review">
+          <div className="iam-review-heading">
+            <h3 ref={focusReview} tabIndex={-1}>{label}</h3>
+            <span>关联 {preview.affected_users} 人</span>
+          </div>
+          <div className="iam-review-details">
+            {'role' in review.draft && member ? (
+              <>
+                <ReviewField label="基础角色" before={nameOf(member.role)} after={nameOf(review.draft.role)} />
+                <ReviewField label="附加角色"
+                  before={listRoles(member.roles.filter(code => code !== member.role), member.role_expirations)}
+                  after={listRoles(review.draft.roles, review.draft.role_expirations)} />
+                <ReviewField label="Actions 专项授权"
+                  before={member.actions_permission ? '已授权' : '未授权'}
+                  after={review.draft.actions_permission ? '已授权' : '未授权'} />
+              </>
+            ) : 'code' in review.draft && (
+              <div>角色：{review.draft.name}（{review.draft.code}）{review.draft.description && ` · ${review.draft.description}`}</div>
+            )}
+            <div className="iam-review-field iam-review-field--wide">
+              <span>变更原因</span><span>{review.draft.reason}</span>
+            </div>
+          </div>
           <ChangeSummary preview={preview} catalog={catalog} automatic={automatic} />
           {adminChange && <Checkbox checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)}>
             我确认变更此成员的超级管理员身份，已核实其管理范围
           </Checkbox>}
-        </Flex>
+        </div>
       )}
     </Drawer>
   )
