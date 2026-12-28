@@ -218,7 +218,7 @@ export default function ReleaseManagement() {
   const [selectedWfId, setSelectedWfId] = useState<number | null>(null)
   const [selectedBranch, setSelectedBranch] = useState<string | null>(null)
   const handleBranchChange = useCallback(
-    (branch: string | undefined) => setSelectedBranch(branch ?? null),
+    (branch: string | null | undefined) => setSelectedBranch(branch ?? null),
     [],
   )
   useEffect(() => {
@@ -1085,6 +1085,7 @@ export default function ReleaseManagement() {
             selectedWorkflowId={selectedWfId}
             onWorkflowChange={setSelectedWfId}
             selectedBranch={selectedBranch}
+            onBranchChange={handleBranchChange}
           />
         )
         : null,
