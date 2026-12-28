@@ -848,6 +848,7 @@ interface ThirdPartyTabProps {
   selectedIds: number[] | null
   workflows?: Workflow[]
   onOpenAiEvaluation?: () => void
+  onWorkflowChange?: (id: number | undefined) => void
 }
 
 function CategoryComponentTable({
@@ -1420,6 +1421,7 @@ function ThirdPartyTab({
   selectedIds,
   workflows: externalWorkflows,
   onOpenAiEvaluation,
+  onWorkflowChange,
 }: ThirdPartyTabProps) {
   const can = usePermissions()
   const canEditBaseline = can('release.baseline')
@@ -5451,7 +5453,11 @@ function ThirdPartyTab({
             <Text strong>工作流</Text>
             <Select
               value={wfId}
-              onChange={(v) => { setWfId(v); setSelectedRunId(undefined) }}
+              onChange={(v) => {
+                setWfId(v)
+                setSelectedRunId(undefined)
+                onWorkflowChange?.(v)
+              }}
               className="tp-wf-select"
               placeholder="选择工作流"
               showSearch

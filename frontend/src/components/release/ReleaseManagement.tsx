@@ -788,6 +788,7 @@ export default function ReleaseManagement() {
             selectedIds={selectedWfIds}
             workflows={workflows}
             onOpenAiEvaluation={() => setActiveTab('ai-evaluation')}
+            onWorkflowChange={(id) => setSelectedWfId(id ?? null)}
           />
         )
         : null,
