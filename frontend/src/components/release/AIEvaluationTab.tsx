@@ -35,9 +35,11 @@ import {
   listEvaluations,
   getLatestEvaluation,
   getEvaluationDetail,
+  getThirdPartyModuleOverview,
   trustLevelLabel,
   type AIEvaluationSummary,
   type AIEvaluation,
+  type ThirdPartyModuleOverview,
   type Workflow,
 } from '../../services/releaseManagement'
 import { useChartPalette, type ChartPalette } from '../../utils/chartPalette'
@@ -920,6 +922,7 @@ export default function AIEvaluationTab({
   const [latest, setLatest] = useState<AIEvaluation | null>(null)
   const [latestLoading, setLatestLoading] = useState(false)
   const [latestError, setLatestError] = useState<string | null>(null)
+  const [dataOverview, setDataOverview] = useState<ThirdPartyModuleOverview | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
   const [triggerLoading, setTriggerLoading] = useState(false)
   const [pendingTask, setPendingTask] = useState<PendingEvaluationTask | null>(null)
@@ -972,6 +975,22 @@ export default function AIEvaluationTab({
     setLatestError(null)
     void loadLatest(aiWorkflowId, evalType)
   }, [aiWorkflowId, evalType, loadLatest])
+
+  const loadDataOverview = useCallback(async () => {
+    if (!aiWorkflowId) {
+      setDataOverview(null)
+      return
+    }
+    try {
+      setDataOverview(await getThirdPartyModuleOverview(aiWorkflowId, undefined, 30))
+    } catch {
+      setDataOverview(null)
+    }
+  }, [aiWorkflowId])
+
+  useEffect(() => {
+    void loadDataOverview()
+  }, [loadDataOverview, reloadKey])
 
   // Poll cleanly while an async evaluation is running; pause when tab hidden, stop on completion/unmount.
   useEffect(() => {
@@ -1127,6 +1146,53 @@ export default function AIEvaluationTab({
           <Text type="secondary" className="tp-meta-text">
             AI 评估基于所选工作流的构建记录，不区分分支
           </Text>
+        </div>
+      </section>
+
+      <section className="ws-section-card ws-section-card--compact" aria-label="评估数据来源">
+        <div className="ws-section-header">
+          <div className="ws-section-header__copy">
+            <h3 className="ws-section-title">评估数据来源</h3>
+          </div>
+          <div className="ws-section-actions">
+            <Button size="small" icon={<ReloadOutlined />} onClick={() => void loadDataOverview()}>
+              刷新数据状态
+            </Button>
+          </div>
+        </div>
+        <div className="ws-section-body">
+          {!aiWorkflowId ? (
+            <Text type="secondary">请先选择工作流查看数据来源状态</Text>
+          ) : (
+            <>
+              <Space wrap size={16}>
+                <Tag color={dataOverview?.latest_sync?.status === 'completed' ? 'success' : 'default'}>
+                  最近同步：{dataOverview?.latest_sync
+                    ? `${dataOverview.latest_sync.status || '-'} · ${formatTimezone(dataOverview.latest_sync.completed_at || dataOverview.latest_sync.started_at)}`
+                    : '暂无'}
+                </Tag>
+                <Tag color="blue">
+                  近 30 天构建：{dataOverview?.health.total_runs ?? 0} 次
+                </Tag>
+                <Tag color="green">
+                  成功率：{dataOverview?.health.success_rate == null
+                    ? '—'
+                    : `${(dataOverview.health.success_rate * 100).toFixed(1)}%`}
+                </Tag>
+                <Tag>
+                  快照完整度：{dataOverview?.latest_snapshot?.completeness != null
+                    ? `${Math.round(dataOverview.latest_snapshot.completeness * 100)}%`
+                    : '—'}
+                </Tag>
+                <Tag>
+                  最新构建：{formatTimezone(dataOverview?.latest_run?.created_at)}
+                </Tag>
+              </Space>
+              <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 8 }}>
+                AI 评估基于所选工作流的构建记录生成，不区分分支。若最近同步时间较早或快照不完整，建议先同步数据后再触发评估。
+              </Text>
+            </>
+          )}
         </div>
       </section>
 

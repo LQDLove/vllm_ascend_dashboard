@@ -15,6 +15,7 @@ import {
   Popconfirm,
   Progress,
   Row,
+  Segmented,
   Select,
   Space,
   Statistic,
@@ -5495,13 +5496,19 @@ function ThirdPartyTab({
       </section>
       <section className="tp-subtabs-panel" aria-label="三方件监控子视图">
         <div className="tp-subtabs-caption">三方件监控 · 子视图</div>
-        <Tabs
-          className="tp-subtabs"
-          items={tabItems}
-          size="small"
-          activeKey={activeTab}
-          onChange={setActiveTab}
+        <Segmented
+          block
+          className="tp-subtabs-segmented"
+          value={activeTab}
+          onChange={(value) => setActiveTab(String(value))}
+          options={tabItems.map((item) => ({
+            value: String(item.key),
+            label: item.label,
+          }))}
         />
+        <div className="tp-subtab-content">
+          {tabItems.find((item) => String(item.key) === activeTab)?.children}
+        </div>
       </section>
 
       {/* 构建执行选择 Modal */}

@@ -25,18 +25,28 @@
   letter-spacing: 0.08em;
 }
 
-.third-party-tab .tp-subtabs .ant-tabs-nav {
-  margin-block-end: 12px;
+.third-party-tab .tp-subtabs-segmented {
+  padding: 4px;
+  border-radius: var(--radius-md, 12px);
+  background: var(--surface-hover, rgba(15, 23, 42, 0.06));
 }
 
-.third-party-tab .tp-subtabs .ant-tabs-tab {
-  padding-block: 7px;
-  font-size: 13px;
+.third-party-tab .tp-subtabs-segmented .ant-segmented-item-label {
+  min-height: 36px;
+  line-height: 36px;
+  padding-inline: 18px;
+  font-size: 14px;
   font-weight: 500;
 }
 
-.third-party-tab .tp-subtabs .ant-tabs-tab + .ant-tabs-tab {
-  margin-inline-start: 18px;
+.third-party-tab .tp-subtabs-segmented .ant-segmented-item-selected {
+  color: var(--brand-700, var(--brand-600));
+  font-weight: 600;
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--brand-600) 18%, transparent);
+}
+
+.third-party-tab .tp-subtab-content {
+  margin-block-start: 14px;
 }
 
 .third-party-tab .ws-kpi-item--brand {
