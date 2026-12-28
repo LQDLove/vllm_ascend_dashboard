@@ -30,9 +30,9 @@ def builtin_permissions(role: str) -> set[str]:
         # Explicit opt-in only: new catalog entries must not expand self-registered accounts.
         return {
             "home.read",
+            "home.metrics",
             "project.summary",
             "pr.summary",
-            "ci.report.summary",
             "ci.nightly.summary",
             "ci.workflow.summary",
             "daily.case.summary",

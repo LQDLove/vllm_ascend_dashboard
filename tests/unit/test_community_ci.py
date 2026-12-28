@@ -74,8 +74,10 @@ def test_public_workflows_and_report_share_classification_and_exclude_unsafe_sou
             data=json.dumps(data),
         )
 
+    deleted = run(16)
+    deleted.deleted_at = today_utc
     session.add_all([
-        run(1), run(2, "failure"), run(3, "cancelled"), run(4, None),
+        deleted, run(1), run(2, "failure"), run(3, "cancelled"), run(4, None),
         run(5, event="pull_request", pull_requests=[{"number": 9}]),
         run(6, event="workflow_dispatch", name="Nightly-A3 (PR) #12"),
         run(7, event="issue_comment", name="Nightly-A3"),

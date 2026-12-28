@@ -724,7 +724,9 @@ def test_daily_failure_branch_resolution_prefers_real_branch_over_sanitized_job_
 
 
 @pytest.mark.asyncio
-async def test_delete_daily_failure_records_executes_db_delete() -> None:
+async def test_delete_daily_failure_records_marks_rows_with_actor() -> None:
+    from sqlalchemy import Update
+
     executed: list[object] = []
 
     class _FakeDB:
@@ -742,11 +744,17 @@ async def test_delete_daily_failure_records_executes_db_delete() -> None:
     res = await delete_daily_failure_records(
         DailyFailureDeleteRequest(ids=[4230, 4235, 4235]),
         db=db,  # type: ignore[arg-type]
-        _=None,
+        current_user=SimpleNamespace(username="operator"),
     )
-    assert res == {"deleted": 2, "message": "已删除 2 条记录"}
+    assert res == {"deleted": 2, "message": "已标记删除 2 条记录"}
     assert db.committed is True
     assert len(executed) == 1
+    stmt = executed[0]
+    assert isinstance(stmt, Update)
+    params = stmt.compile().params
+    assert params["deleted_by"] == "operator"
+    assert isinstance(params["deleted_at"], datetime)
+    assert [4230, 4235] in params.values()
 
 
 def test_independent_tracking_rules_and_custom_branch_names() -> None:

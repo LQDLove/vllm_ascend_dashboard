@@ -121,6 +121,20 @@ def _metric_number(metrics: dict, *names: str) -> float | None:
 @router.get("/latest-results", response_model=list[ModelLatestResult])
 async def get_models_latest_results(db: DbSession, _: CurrentUser):
     """运营总览：一次查询获取各模型的最新验证结果，不返回报告原文。"""
+    repository = (
+        f"{settings.GITHUB_OWNER}/{settings.GITHUB_REPO}"
+        if settings.GITHUB_OWNER and settings.GITHUB_REPO else None
+    )
+    return await _latest_model_results(db, repository=repository)
+
+
+async def _latest_model_results(
+    db: DbSession,
+    *,
+    repository: str | None,
+    linked_run_id=ModelReport.workflow_run_id,
+    active_only: bool = False,
+):
     latest_id = (
         select(ModelReport.id)
         .where(ModelReport.model_config_id == ModelConfig.id)
@@ -132,24 +146,23 @@ async def get_models_latest_results(db: DbSession, _: CurrentUser):
     stmt = (
         select(
             ModelConfig.id.label("model_id"), ModelConfig.model_name, ModelConfig.series,
-            ModelReport.id.label("report_id"), ModelReport.workflow_run_id,
+            ModelReport.id.label("report_id"), linked_run_id.label("workflow_run_id"),
             ModelReport.created_at, ModelReport.pass_fail, ModelReport.metrics_json, ModelReport.report_json,
         )
         .select_from(ModelConfig)
         .outerjoin(ModelReport, ModelReport.id == latest_id)
         .order_by(ModelConfig.model_name, ModelConfig.id)
     )
+    if active_only:
+        stmt = stmt.where(ModelConfig.status == "active")
     results = []
     for row in (await db.execute(stmt)).all():
         metrics = _metrics_object(row.metrics_json)
         if not metrics:
             metrics = _metrics_object(_metrics_object(row.report_json).get("metrics"))
         github_url = None
-        if row.workflow_run_id and settings.GITHUB_OWNER and settings.GITHUB_REPO:
-            github_url = (
-                f"https://github.com/{settings.GITHUB_OWNER}/{settings.GITHUB_REPO}"
-                f"/actions/runs/{row.workflow_run_id}"
-            )
+        if row.workflow_run_id and repository:
+            github_url = f"https://github.com/{repository}/actions/runs/{row.workflow_run_id}"
         results.append(ModelLatestResult(
             model_id=row.model_id,
             model_name=row.model_name,

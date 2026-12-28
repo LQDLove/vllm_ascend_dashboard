@@ -845,6 +845,7 @@ class ImageBuildMonitorService:
         target_id: int,
         github_run_id: int,
         *,
+        can_refresh: bool,
         force: bool = False,
         include_internal: bool = True,
     ) -> dict[str, Any] | None:
@@ -866,6 +867,10 @@ class ImageBuildMonitorService:
         ).scalar_one_or_none()
         if run is None:
             raise LookupError("运行记录不存在")
+        if not can_refresh:
+            # Read-only callers cannot fetch GitHub artifacts or populate the cache.
+            cached = await self._get_publication_row(target_id, github_run_id, max(int(run.run_attempt or 1), 1))
+            return self._serialize_publication(cached)
         row = await self._ensure_publication(target, wf, run, force=force)
         await self.db.commit()
         return self._serialize_publication(row, include_internal=include_internal)

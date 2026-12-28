@@ -525,7 +525,7 @@
 }
 
 @media (hover: hover) {
-  .ops-overview :is(.ops-activity, .ops-result):hover {
+  .ops-overview :is(.ops-activity, .ops-result):has(h3 a):hover {
     border-color: var(--brand-200);
   }
 }
@@ -592,7 +592,7 @@
 }
 
 @media (hover: hover) {
-  [data-workspace-theme="realDark"] .ops-overview :is(.ops-activity, .ops-result):hover {
+  [data-workspace-theme="realDark"] .ops-overview :is(.ops-activity, .ops-result):has(h3 a):hover {
     border-color: var(--accent-hover-border);
   }
 }
@@ -676,8 +676,30 @@
   }
 }
 
+/* With the PR summary, balance the five metrics as 3 + 2 or 2 + 2 + 1. */
+@container ws-scope (720px < width <= 1120px) {
+  .ops-summary.ws-kpi-band--cols-5 {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+
+  .ops-summary.ws-kpi-band--cols-5 .ops-metric {
+    grid-column: span 2;
+  }
+
+  .ops-summary.ws-kpi-band--cols-5 .ops-metric:nth-last-child(-n+2) {
+    grid-column: span 3;
+  }
+}
+
+@container ws-scope (max-width: 720px) {
+  .ops-summary.ws-kpi-band--cols-5 .ops-metric:last-child {
+    grid-column: 1 / -1;
+  }
+}
+
 @container (max-width: 340px) {
-  .ops-summary.ws-kpi-band--cols-4 {
+  .ops-summary.ws-kpi-band--cols-4,
+  .ops-summary.ws-kpi-band--cols-5 {
     grid-template-columns: minmax(0, 1fr);
   }
 }

@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from api.deps import CurrentAdminUser, CurrentUser, DbSession
-from iam.guard import allows
+from iam.guard import allows, require
 from image_build_monitor.analysis_service import ImageBuildRunAnalysisService
 from image_build_monitor.service import (
     TARGET_KIND_BUILD,
@@ -316,10 +316,13 @@ async def get_run_publication(
     request: Request,
     force: bool = Query(default=False),
 ) -> dict[str, Any]:
+    if force:
+        require(request, "image.monitor.refresh")
     try:
         publication = await ImageBuildMonitorService(db).get_run_publication(
             target_id,
             github_run_id,
+            can_refresh=allows(request.state.grants, "image.monitor.refresh"),
             force=force,
             include_internal=_include_internal_registry(request),
         )

@@ -11,15 +11,16 @@ import { Link } from 'react-router-dom'
 import { LoadingState, RefreshProgress } from '../components/LoadingFeedback'
 import { QueryFailure } from '../components/QueryFailure'
 import { usePermissions } from '../hooks/usePermissions'
-import { useDailyData } from '../hooks/useDailySummary'
 import {
-  getModelLatestResults, getWorkflowLatestResults, type ModelLatestResult, type WorkflowLatestResult,
+  getModelLatestResults, getWorkflowLatestResults, overview, type ModelLatestResult,
+  type OverviewActivity, type OverviewStatus, type WorkflowLatestResult,
 } from '../services/dashboard'
+import { getDailyData } from '../services/dailySummary'
 import { getSystemStatus } from '../services/systemConfig'
 import { formatDuration, renderConclusionTag, renderStatusTag } from '../utils/ciRenderers'
 import { preloadRoute } from '../utils/routePreload'
 import { formatTimezone } from '../utils/timezone'
-import { communityPageFor } from '../utils/routeAccess'
+import { canVisit, communityPageFor } from '../utils/routeAccess'
 import { summaryQuery, type SummaryRow } from './community/data'
 import './OperationsOverview.css'
 
@@ -29,23 +30,26 @@ function Metric({ title, value, note, to, tone = '' }: {
   title: string
   value: ReactNode
   note: string
-  to: string
+  to?: string
   tone?: string
 }) {
-  return (
-    <Link
-      to={to}
-      className={`ws-kpi-item ws-kpi-item--interactive ops-metric ${tone}`.trim()}
-      onMouseEnter={() => preloadRoute(to)}
-      onFocus={() => preloadRoute(to)}
-    >
+  const content = (
+    <>
       <span className="ws-kpi-label ops-metric-label">
         {tone && <span className="ws-kpi-dot ops-metric-dot" aria-hidden />}
         <span>{title}</span>
-        <ArrowRightOutlined className="ops-metric-arrow" aria-hidden />
+        {to && <ArrowRightOutlined className="ops-metric-arrow" aria-hidden />}
       </span>
       <strong className="ws-kpi-value ops-metric-value">{value}</strong>
       <small className="ws-kpi-meta ops-metric-note">{note}</small>
+    </>
+  )
+  const className = `ws-kpi-item ops-metric ${tone}`.trim()
+  if (!to) return <div className={className}>{content}</div>
+  return (
+    <Link to={to} className={`${className} ws-kpi-item--interactive`}
+      onMouseEnter={() => preloadRoute(to)} onFocus={() => preloadRoute(to)}>
+      {content}
     </Link>
   )
 }
@@ -89,11 +93,11 @@ function RunLink({ url, name }: { url: string | null; name: string }) {
   )
 }
 
-function WorkflowCard({ result }: { result: WorkflowLatestResult }) {
+function WorkflowCard({ result, details }: { result: WorkflowLatestResult; details: boolean }) {
   const { workflow_name: name, hardware, latest_run: run } = result
   const tone = !run ? '' : blocked.has(run.conclusion ?? '') ? 'is-risk'
     : run.conclusion === 'success' ? 'is-pass' : run.conclusion === 'cancelled' ? 'is-warn' : 'is-active'
-  const runPath = run ? `/ci/runs/${run.run_id}` : undefined
+  const runPath = run && details ? `/ci/runs/${run.run_id}` : undefined
   return (
     <article className={`ws-section-card ops-result ${tone}`.trim()}>
       <header>
@@ -131,7 +135,7 @@ function WorkflowCard({ result }: { result: WorkflowLatestResult }) {
   )
 }
 
-function ModelCard({ model }: { model: ModelLatestResult }) {
+function ModelCard({ model, details }: { model: ModelLatestResult; details: boolean }) {
   const { status, model_name: name } = model
   const tone = status === 'success' ? 'is-pass' : status === 'failure' ? 'is-risk'
     : status === 'running' ? 'is-active' : ''
@@ -141,13 +145,13 @@ function ModelCard({ model }: { model: ModelLatestResult }) {
       <header>
         <span className="ops-status-dot" aria-hidden />
         <h3>
-          <Link
+          {details ? <Link
             to={modelPath}
             onMouseEnter={() => preloadRoute(modelPath)}
             onFocus={() => preloadRoute(modelPath)}
           >
             {name}
-          </Link>
+          </Link> : name}
         </h3>
         <RunLink url={model.github_html_url} name={name} />
       </header>
@@ -168,10 +172,19 @@ function ModelCard({ model }: { model: ModelLatestResult }) {
   )
 }
 
-function ActivityCard({ project, title, query }: {
+function useActivity(project: 'ascend' | 'vllm', date: string, full: boolean, metrics: boolean) {
+  return useQuery<OverviewActivity>({
+    queryKey: full ? ['daily-data', project, date] : ['overview', 'activity', project, date],
+    queryFn: () => full ? getDailyData(project, date) : overview.activity(project),
+    enabled: full || metrics,
+  })
+}
+
+function ActivityCard({ project, title, query, details }: {
   project: string
   title: string
-  query: ReturnType<typeof useDailyData>
+  query: UseQueryResult<OverviewActivity>
+  details: boolean
 }) {
   const { data, isError, isFetching, isLoading } = query
   const counts = data?.counts
@@ -179,13 +192,13 @@ function ActivityCard({ project, title, query }: {
   return (
     <article className="ws-section-card ops-activity" aria-busy={isFetching || undefined}>
       <h3>
-        <Link
+        {details ? <Link
           to={activityPath}
           onMouseEnter={() => preloadRoute(activityPath)}
           onFocus={() => preloadRoute(activityPath)}
         >
           <GithubOutlined /> {title} <ArrowRightOutlined />
-        </Link>
+        </Link> : <><GithubOutlined /> {title}</>}
       </h3>
       {isError && <QueryFailure subject={title} hasData={!!data} error={query.error}
         retrying={isFetching} onRetry={() => query.refetch()} />}
@@ -223,21 +236,43 @@ function CommunityMetric({ metric, query }: {
 
 export default function OperationsOverview() {
   const can = usePermissions()
-  const canSeeCI = can('ci.workflow.read')
-  const canSeeModels = can('model.read')
-  const canSeeProjects = can('project.read')
-  const canSeeStatus = can('system.status')
-  const ci = useQuery({ queryKey: ['workflow-latest-results'], queryFn: getWorkflowLatestResults, enabled: canSeeCI })
-  const models = useQuery({ queryKey: ['models-latest-results'], queryFn: getModelLatestResults, enabled: canSeeModels })
-  const system = useQuery({ queryKey: ['system-status'], queryFn: getSystemStatus, retry: false, enabled: canSeeStatus })
-  const yesterday = dayjs().subtract(1, 'day').format('YYYY-MM-DD')
-  const ascend = useDailyData('ascend', yesterday, canSeeProjects)
-  const vllm = useDailyData('vllm', yesterday, canSeeProjects)
+  const metrics = can('home.read') && can('home.metrics')
+  const fullCI = can('ci.workflow.read')
+  const fullModels = can('model.read')
+  const fullProjects = can('project.read')
+  const fullStatus = can('system.status')
+  const canSeeCI = fullCI || metrics
+  const canSeeModels = fullModels || metrics
+  const canSeeProjects = fullProjects || metrics
+  const canSeeStatus = fullStatus || metrics
+  const ciPath = canVisit('/ci/workflow-status', can) ? '/ci/workflow-status' : undefined
+  const modelPath = canVisit('/models', can) ? '/models' : undefined
+  // 独立缓存键：撤销模块权限后不复用原始项目动态和系统状态。
+  const ci = useQuery({
+    queryKey: fullCI ? ['workflow-latest-results'] : ['overview', 'workflows'],
+    queryFn: fullCI ? getWorkflowLatestResults : overview.workflows, enabled: canSeeCI,
+  })
+  const models = useQuery({
+    queryKey: fullModels ? ['models-latest-results'] : ['overview', 'models'],
+    queryFn: fullModels ? getModelLatestResults : overview.models, enabled: canSeeModels,
+  })
+  const system = useQuery<OverviewStatus>({
+    queryKey: fullStatus ? ['system-status'] : ['overview', 'status'],
+    queryFn: fullStatus ? getSystemStatus : overview.status, retry: false, enabled: canSeeStatus,
+  })
+  const yesterday = formatTimezone(dayjs().subtract(1, 'day'), 'YYYY-MM-DD')
+  const ascend = useActivity('ascend', yesterday, fullProjects, metrics)
+  const vllm = useActivity('vllm', yesterday, fullProjects, metrics)
+  const activityDate = ascend.data?.date ?? vllm.data?.date ?? yesterday
   const summaries = communityMetrics.flatMap(metric => {
+    if (metrics && metric.path !== '/pr-pipeline') return []
     const page = communityPageFor(metric.path, can)
     return page ? [{ metric, source: page.source }] : []
   })
   const summaryResults = useQueries({ queries: summaries.map(({ source }) => summaryQuery(source)) })
+  const summaryCards = summaries.map(({ metric }, index) =>
+    <CommunityMetric key={metric.path} metric={metric} query={summaryResults[index]} />)
+  const metricCount = (canSeeCI ? 3 : 0) + Number(canSeeModels) + (metrics ? summaryCards.length : 0)
   // 手动 refetch 会绕过 enabled；刷新列表也必须只包含获准的查询。
   const queries = [
     ...summaryResults,
@@ -319,34 +354,34 @@ export default function OperationsOverview() {
         retrying={system.isFetching} onRetry={() => system.refetch()} />}
       {initialLoad ? <LoadingState layout="page" label="正在加载运营总览" /> : (
         <>
-          {summaries.length > 0 && (
+          {!metrics && summaries.length > 0 && (
             <section className="ws-kpi-band ops-summary" aria-label="社区概览">
-              {summaries.map(({ metric }, index) =>
-                <CommunityMetric key={metric.path} metric={metric} query={summaryResults[index]} />)}
+              {summaryCards}
             </section>
           )}
           {(canSeeCI || canSeeModels) && (
-            <section className={`ws-kpi-band ws-kpi-band--cols-${(canSeeCI ? 3 : 0) + Number(canSeeModels)} ops-summary`} aria-label="关键运营指标">
+            <section className={`ws-kpi-band ws-kpi-band--cols-${metricCount} ops-summary`} aria-label="关键运营指标">
               {refreshing && <RefreshProgress label="正在刷新运营总览" />}
               {canSeeCI && (<>
-                <Metric title="CI 健康度" tone={ciHealthTone} value={successRate} to="/ci/workflow-status"
+                <Metric title="CI 健康度" tone={ciHealthTone} value={successRate} to={ciPath}
                   note={runs.length ? `${passed}/${total} 个 Workflow 最近运行成功` : total ? `已启用 ${total} 个 Workflow` : ciNote} />
                 <Metric title="需要关注" tone={risks ? 'is-risk' : runs.length ? 'is-ok' : ''} value={runs.length ? risks : '—'}
-                  note={runs.length ? '失败或阻塞的 CI 运行' : ciNote} to="/ci/workflow-status" />
+                  note={runs.length ? '失败或阻塞的 CI 运行' : ciNote} to={ciPath} />
               </>)}
               {canSeeModels && (
                 <Metric
                   title="模型验证"
                   tone={hasReports && modelFailed > 0 ? 'is-risk' : hasReports && verified > 0 ? 'is-ok' : ''}
-                  to="/models"
+                  to={modelPath}
                   note={modelNote}
                   value={hasReports ? <>{verified}<small> / {modelTotal}</small></> : '—'}
                 />
               )}
               {canSeeCI && (
-                <Metric title="运行态" tone={running > 0 ? 'is-running' : ''} to="/ci/workflow-status"
+                <Metric title="运行态" tone={running > 0 ? 'is-running' : ''} to={ciPath}
                   value={runs.length ? running : '—'} note={syncNote} />
               )}
+              {metrics && summaryCards}
             </section>
           )}
 
@@ -356,7 +391,7 @@ export default function OperationsOverview() {
               <span>{risks ? `${risks} 个交付风险需要处理` : '已采集的运行暂无失败或阻塞'}
                 {runs.length < total && `，另有 ${total - runs.length} 个 Workflow 暂无运行记录`}
               </span>
-              {can(risks ? 'diagnosis.read' : 'pr.read') && (
+              {canVisit(attentionPath, can) && (
                 <Link
                   to={attentionPath}
                   onMouseEnter={() => preloadRoute(attentionPath)}
@@ -388,7 +423,7 @@ export default function OperationsOverview() {
                     </div>
                   )}
                 </div>
-                {can('ci.report.read') && (
+                {canVisit('/ci/daily-report', can) && (
                   <Link
                     to="/ci/daily-report"
                     className="ops-heading-link"
@@ -401,7 +436,7 @@ export default function OperationsOverview() {
               </div>
               <Results query={ci} subject="CI 最新结果" empty="暂无已启用的 Workflow"
                 gridClassName="ops-results--ci"
-                render={item => <WorkflowCard key={item.workflow_name} result={item} />} />
+                render={item => <WorkflowCard key={item.workflow_name} result={item} details={fullCI} />} />
             </section>
           )}
 
@@ -425,18 +460,18 @@ export default function OperationsOverview() {
                     </div>
                   )}
                 </div>
-                <Link
-                  to="/models"
+                {modelPath && <Link
+                  to={modelPath}
                   className="ops-heading-link"
                   onMouseEnter={() => preloadRoute('/models')}
                   onFocus={() => preloadRoute('/models')}
                 >
                   模型验证 <ArrowRightOutlined />
-                </Link>
+                </Link>}
               </div>
               <Results query={models} subject="模型最新结果" empty="暂无模型数据"
                 gridClassName="ops-results--models"
-                render={item => <ModelCard key={item.model_id} model={item} />} />
+                render={item => <ModelCard key={item.model_id} model={item} details={fullModels} />} />
             </section>
           )}
 
@@ -446,11 +481,11 @@ export default function OperationsOverview() {
                 <div className="ops-heading-group">
                   <h2 id="ops-activity"><GithubOutlined /> 社区项目动态</h2>
                 </div>
-                <time dateTime={yesterday}>{yesterday}</time>
+                <time dateTime={activityDate}>{activityDate}</time>
               </div>
               <div className="ops-grid ops-projects">
-                <ActivityCard project="ascend" title="vLLM Ascend" query={ascend} />
-                <ActivityCard project="vllm" title="vLLM" query={vllm} />
+                <ActivityCard project="ascend" title="vLLM Ascend" query={ascend} details={fullProjects} />
+                <ActivityCard project="vllm" title="vLLM" query={vllm} details={fullProjects} />
               </div>
             </section>
           )}

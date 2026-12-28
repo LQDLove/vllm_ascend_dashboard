@@ -4,7 +4,7 @@ import os
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import HTTPException
@@ -12,10 +12,19 @@ from fastapi.testclient import TestClient
 
 os.environ.setdefault("JWT_SECRET", "testing-only-iam-policy-contract-0123456789")
 
+from api.deps import get_current_user, get_db
 from api.main import create_app
-from api.v1 import ci
+from api.v1 import ci, community_overview
 from iam import guard
 from iam.catalog import PERMISSIONS, REQUIRED, ROUTE_PERMISSIONS, builtin_permissions
+from image_build_monitor.service import ImageBuildMonitorService
+
+OVERVIEW_ROUTES = {
+    "GET /api/v1/community/overview/workflows",
+    "GET /api/v1/community/overview/models",
+    "GET /api/v1/community/overview/status",
+    "GET /api/v1/community/overview/activity/{project}",
+}
 
 
 def test_every_registered_api_has_an_explicit_policy():
@@ -36,7 +45,7 @@ def test_every_registered_api_has_an_explicit_policy():
     assert "ci.failure.analyze" not in builtin_permissions("admin")
 
 
-def test_member_defaults_allow_only_public_summaries_and_single_failure_edits():
+def test_member_defaults_allow_overview_metrics_selected_summaries_and_single_failure_edits():
     frontend = Path(__file__).resolve().parents[2] / "frontend/src"
     menus = json.loads((frontend / "permissions.json").read_text("utf-8"))
     summaries = json.loads((frontend / "communityPages.json").read_text("utf-8"))
@@ -54,13 +63,20 @@ def test_member_defaults_allow_only_public_summaries_and_single_failure_edits():
         summary_routes[f"GET /api/v1/community/{page['source']}"] = code
     assert len(summary_routes) == len(summaries)
     assert summary_routes.items() <= ROUTE_PERMISSIONS.items()
+    assert PERMISSIONS["home.metrics"]["level"] == "D"
+    assert REQUIRED["home.metrics"] == {"home.read", "home.metrics"}
+    assert {route for route, code in ROUTE_PERMISSIONS.items() if code == "home.metrics"} == OVERVIEW_ROUTES
+    # The CI report remains a delegable page, but is no longer a member default.
+    default_summaries = {route: code for route, code in summary_routes.items() if code != "ci.report.summary"}
     assert member == {
-        "home.read", "daily.overview.read", "ci.failure.read", "ci.failure.update", "ci.failure.update_all",
-        *summary_routes.values(),
+        "home.read", "home.metrics", "daily.overview.read",
+        "ci.failure.read", "ci.failure.update", "ci.failure.update_all",
+        *default_summaries.values(),
     }
     assert all(guard.allows(member, code) for code in member)
     assert {route for route, code in ROUTE_PERMISSIONS.items() if code in member} == {
-        *summary_routes,
+        *OVERVIEW_ROUTES,
+        *default_summaries,
         "GET /api/v1/daily-pipeline/overview",
         "GET /api/v1/ci/daily-failures",
         "GET /api/v1/ci/daily-failures/paginated",
@@ -68,6 +84,75 @@ def test_member_defaults_allow_only_public_summaries_and_single_failure_edits():
     }
     assert not guard.allows(member - {"ci.failure.read"}, "ci.failure.update_all")
     assert not guard.allows(member - {"ci.failure.update"}, "ci.failure.update_all")
+
+
+def test_member_overview_does_not_grant_report_or_source_details(monkeypatch):
+    app = create_app()
+    actor = SimpleNamespace(id=10, role="user", username="viewer", is_active=True)
+    empty = MagicMock()
+    empty.all.return_value = []
+    db = SimpleNamespace(execute=AsyncMock(return_value=empty), get=AsyncMock(return_value=None))
+    store = SimpleNamespace(load_daily_data=AsyncMock(return_value=None))
+    monkeypatch.setattr(community_overview, "DailyDataFileStore", lambda: store)
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[get_current_user] = lambda: actor
+    monkeypatch.setattr(guard, "get_current_user", AsyncMock(return_value=actor))
+    access = {"permissions": sorted(builtin_permissions("user")), "authorization_version": "v1"}
+    monkeypatch.setattr(guard, "effective_access", AsyncMock(return_value=access))
+    client = TestClient(app, headers={"Authorization": "Bearer unit-test"})
+    report = "/api/v1/community/ci-report"
+    for route in OVERVIEW_ROUTES:
+        path = route.split()[1].format(project="ascend")
+        assert client.get(path).status_code == 200, path
+    for path in (
+        report, "/api/v1/ci/reports/comprehensive", "/api/v1/ci/workflows/latest",
+        "/api/v1/models/latest-results", "/api/v1/system/config/status",
+        "/api/v1/daily-summary/ascend/2026-01-01/data",
+    ):
+        assert client.get(path).status_code == 403, path
+    access["permissions"].append("ci.report.summary")
+    assert client.get(report).status_code == 200
+    assert client.get("/api/v1/ci/reports/comprehensive").status_code == 403
+    for permission in ("home.read", "home.metrics"):
+        access["permissions"] = [permission]
+        for route in OVERVIEW_ROUTES:
+            path = route.split()[1].format(project="ascend")
+            assert client.get(path).status_code == 403, path
+
+
+def test_publication_read_does_not_fetch_or_write_without_refresh(monkeypatch):
+    app = create_app()
+    actor = SimpleNamespace(id=10, role="user", username="viewer", is_active=True)
+    run = SimpleNamespace(run_attempt=2)
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = run
+    db = SimpleNamespace(
+        get=AsyncMock(return_value=SimpleNamespace(id=1, release_workflow_id=1, target_kind="build")),
+        execute=AsyncMock(return_value=result), commit=AsyncMock(),
+    )
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[get_current_user] = lambda: actor
+    monkeypatch.setattr(guard, "get_current_user", AsyncMock(return_value=actor))
+    access = {"permissions": sorted(builtin_permissions("user")), "authorization_version": "v1"}
+    monkeypatch.setattr(guard, "effective_access", AsyncMock(return_value=access))
+    cached = AsyncMock(return_value=None)
+    fetch = AsyncMock(return_value=None)
+    monkeypatch.setattr(ImageBuildMonitorService, "_get_publication_row", cached)
+    monkeypatch.setattr(ImageBuildMonitorService, "_ensure_publication", fetch)
+    client = TestClient(app, headers={"Authorization": "Bearer unit-test"})
+    path = "/api/v1/image-build-monitor/targets/1/runs/42/publication"
+    assert client.get(path).status_code == 403
+    access["permissions"] = ["image.monitor.read"]
+    assert client.get(path).json() == {"publication": None}
+    cached.assert_awaited_once_with(1, 42, 2)
+    assert client.get(path + "?force=true").status_code == 403
+    fetch.assert_not_awaited()
+    db.commit.assert_not_awaited()
+    access["permissions"].append("image.monitor.refresh")
+    assert client.get(path + "?force=true").status_code == 200
+    fetch.assert_awaited_once()
+    assert fetch.await_args.kwargs == {"force": True}
+    db.commit.assert_awaited_once()
 
 
 def test_business_routes_reject_anonymous_and_zero_permissions(monkeypatch):
@@ -86,7 +171,7 @@ def test_business_routes_reject_anonymous_and_zero_permissions(monkeypatch):
         assert "尚未登记" not in reply.text
     for route in ROUTE_PERMISSIONS:
         if route.startswith("GET /api/v1/community/"):
-            assert client.get(route.split()[1], headers=headers).status_code == 403
+            assert client.get(route.split()[1].format(project="ascend"), headers=headers).status_code == 403
     access["permissions"] = sorted(builtin_permissions("user"))
     for path in ["/api/v1/ci/runs", "/api/v1/ci/workflow-watch-config", "/api/v1/iam/users"]:
         assert client.get(path, headers=headers).status_code == 403
