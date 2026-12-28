@@ -682,7 +682,7 @@ const TargetRunsDrawer = memo(function TargetRunsDrawer({
       }
       open={!!runTarget}
       onClose={onClose}
-      width="min(1440px, calc(100vw - 32px))"
+      width="min(96vw, 1920px)"
       extra={
         <Button
           size="small"
@@ -768,7 +768,6 @@ const TargetRunsDrawer = memo(function TargetRunsDrawer({
             setRunPageSize(pageSize)
           },
         }}
-        scroll={{ x: 1360 }}
         columns={runColumns}
       />
       <Modal
