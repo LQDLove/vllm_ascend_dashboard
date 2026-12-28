@@ -19,6 +19,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from image_build import collection_source as image_build_source
 from image_build_monitor.analysis_service import load_analysis_map
+from image_build_monitor.registry_sources import (
+    filter_smoke_binding,
+    serialize_images_for_view,
+)
 from infrastructure.clients.github_client import GitHubClient
 from infrastructure.core.config import settings
 from infrastructure.core.github_credentials import global_github_configured
@@ -175,6 +179,19 @@ def _image_binding_for_target(
         "image_os": image.get("os"),
         "image_layer": image.get("layer"),
     }
+
+
+def _looks_like_presmoke_run(
+    artifact_names: set[str],
+    status: str | None,
+) -> bool:
+    """PR presmoke builds skip collect-build-info, so no build-info-run bundle exists."""
+    if (status or "").lower() not in SUCCESS_STATUSES:
+        return False
+    return (
+        not any(name.startswith("build-info-run-") for name in artifact_names)
+        and any(name.startswith("build-info-image-") for name in artifact_names)
+    )
 
 
 def _as_utc(value: datetime | None) -> datetime | None:
@@ -512,11 +529,35 @@ class ImageBuildMonitorService:
             target_id,
             github_run_ids=[int(run.github_run_id) for run in runs],
         )
+        publication_rows = (
+            await self.db.execute(
+                select(ImageBuildMonitorPublication).where(
+                    ImageBuildMonitorPublication.target_id == target.id,
+                    ImageBuildMonitorPublication.github_run_id.in_(
+                        [int(run.github_run_id) for run in runs]
+                    ),
+                )
+            )
+        ).scalars().all() if runs else []
+        publication_map = {
+            (int(row.github_run_id), int(row.run_attempt or 1)): row
+            for row in publication_rows
+        }
         items = []
         for run in runs:
             item = self._serialize_target_run(wf, run)
             item["analysis"] = analysis_map.get(
                 (int(run.github_run_id), int(run.run_attempt or 1))
+            )
+            publication = publication_map.get(
+                (int(run.github_run_id), int(run.run_attempt or 1))
+            )
+            item["is_presmoke"] = bool(
+                publication is not None
+                and getattr(publication, "is_presmoke", False)
+            )
+            item["publication_status"] = (
+                publication.status if publication is not None else "pending"
             )
             items.append(item)
         return {
@@ -657,14 +698,20 @@ class ImageBuildMonitorService:
     @staticmethod
     def _serialize_publication(
         row: ImageBuildMonitorPublication | None,
+        *,
+        include_internal: bool = True,
     ) -> dict[str, Any] | None:
         if row is None:
             return None
         return {
             "status": row.status,
+            "is_presmoke": bool(getattr(row, "is_presmoke", False)),
             "source_branch": row.source_branch,
             "report_url": row.report_url,
-            "images": _enrich_publication_images(row.images),
+            "images": serialize_images_for_view(
+                _enrich_publication_images(row.images),
+                include_internal=include_internal,
+            ),
             "error": row.error,
             "run_attempt": row.run_attempt,
             "fetched_at": _iso(row.fetched_at),
@@ -702,6 +749,8 @@ class ImageBuildMonitorService:
         row = await self._get_publication_row(int(target.id), run_id, attempt)
         now = datetime.now(UTC)
         if row is not None and not force:
+            if bool(getattr(row, "is_presmoke", False)):
+                return row
             if row.status in {"published", "skipped"}:
                 return row
             fetched_at = _as_utc(row.fetched_at)
@@ -723,6 +772,7 @@ class ImageBuildMonitorService:
         )
         if not global_github_configured():
             row.status = "unavailable"
+            row.is_presmoke = False
             row.source_branch = run.branch
             row.report_url = None
             row.images = []
@@ -742,6 +792,20 @@ class ImageBuildMonitorService:
                 and item.get("id")
             ]
             if not matches:
+                artifact_names = {
+                    str(item.get("name") or "") for item in artifacts
+                }
+                is_presmoke = _looks_like_presmoke_run(artifact_names, run.status)
+                if is_presmoke:
+                    row.status = "unavailable"
+                    row.is_presmoke = True
+                    row.source_branch = run.branch
+                    row.report_url = None
+                    row.images = []
+                    row.error = "预冒烟（presmoke）隔离构建，不生成正式发布的 build-info 汇总"
+                    row.fetched_at = now
+                    await self.db.flush()
+                    return row
                 raise LookupError("未找到镜像发布汇总产物（build-info）")
             artifact = max(matches, key=lambda item: int(item.get("id") or 0))
             content = await client.download_artifact(int(artifact["id"]))
@@ -752,12 +816,14 @@ class ImageBuildMonitorService:
                 str(report_url),
             )
             row.status = "published"
+            row.is_presmoke = False
             row.source_branch = parsed.get("sourceBranch") or run.branch
             row.report_url = parsed.get("reportUrl")
             row.images = _enrich_publication_images(parsed.get("images"))
             row.error = None
         except Exception as exc:  # noqa: BLE001
             row.status = "unavailable"
+            row.is_presmoke = False
             row.source_branch = run.branch
             row.report_url = None
             row.images = []
@@ -780,6 +846,7 @@ class ImageBuildMonitorService:
         github_run_id: int,
         *,
         force: bool = False,
+        include_internal: bool = True,
     ) -> dict[str, Any] | None:
         target = await self.db.get(ImageBuildMonitorTarget, target_id)
         if not target:
@@ -801,7 +868,7 @@ class ImageBuildMonitorService:
             raise LookupError("运行记录不存在")
         row = await self._ensure_publication(target, wf, run, force=force)
         await self.db.commit()
-        return self._serialize_publication(row)
+        return self._serialize_publication(row, include_internal=include_internal)
 
     async def _child_run_for_window(
         self,
@@ -900,11 +967,10 @@ class ImageBuildMonitorService:
         now = datetime.now(UTC)
         for build_target, build_wf in builds:
             children = children_by_parent.get(int(build_target.id), [])
-            if not children or not any(
+            can_archive = bool(children) and any(
                 bool(getattr(child, "required_for_archive", True) is not False)
                 for child, _ in children
-            ):
-                continue
+            )
             runs = (
                 await self.db.execute(
                     select(ReleaseBuildRun)
@@ -914,14 +980,25 @@ class ImageBuildMonitorService:
                         ReleaseBuildRun.status.in_(list(SUCCESS_STATUSES)),
                     )
                     .order_by(ReleaseBuildRun.created_at_remote.desc())
-                    .limit(14)
+                    .limit(40)
                 )
             ).scalars().all()
-            for index, run in enumerate(runs):
+            standard_runs: list[
+                tuple[ReleaseBuildRun, ImageBuildMonitorPublication | None]
+            ] = []
+            for run in runs:
                 publication = await self._ensure_publication(build_target, build_wf, run)
+                if publication is not None and bool(
+                    getattr(publication, "is_presmoke", False)
+                ):
+                    continue
+                standard_runs.append((run, publication))
+            if not can_archive:
+                continue
+            for index, (run, publication) in enumerate(standard_runs):
                 if publication is None or publication.status != "published":
                     continue
-                next_newer = runs[index - 1] if index > 0 else None
+                next_newer = standard_runs[index - 1][0] if index > 0 else None
                 window_end = (
                     _as_utc(next_newer.created_at_remote)
                     if next_newer is not None
@@ -972,7 +1049,12 @@ class ImageBuildMonitorService:
                 if is_new:
                     summary["archives_created"] = summary.get("archives_created", 0) + 1
 
-    async def get_lineage(self, days: int = 14) -> dict[str, Any]:
+    async def get_lineage(
+        self,
+        days: int = 14,
+        *,
+        include_internal: bool = True,
+    ) -> dict[str, Any]:
         rows = (
             await self.db.execute(
                 select(ImageBuildMonitorTarget, ReleaseWorkflow)
@@ -1004,6 +1086,29 @@ class ImageBuildMonitorService:
                     .limit(40)
                 )
             ).scalars().all()
+            publication_by_run = {}
+            for run in runs:
+                publication_by_run[int(run.github_run_id)] = (
+                    await self._get_publication_row(
+                        int(build_target.id),
+                        int(run.github_run_id),
+                        max(int(run.run_attempt or 1), 1),
+                    )
+                )
+            runs = [
+                run
+                for run in runs
+                if not (
+                    publication_by_run.get(int(run.github_run_id)) is not None
+                    and bool(
+                        getattr(
+                            publication_by_run[int(run.github_run_id)],
+                            "is_presmoke",
+                            False,
+                        )
+                    )
+                )
+            ]
             archive_rows = (
                 await self.db.execute(
                     select(ImageBuildMonitorArchive).where(
@@ -1019,11 +1124,7 @@ class ImageBuildMonitorService:
             archive_by_run = {row.build_run_id: row for row in archive_rows}
             batches: list[dict[str, Any]] = []
             for index, run in enumerate(runs):
-                publication = await self._get_publication_row(
-                    int(build_target.id),
-                    int(run.github_run_id),
-                    max(int(run.run_attempt or 1), 1),
-                )
+                publication = publication_by_run.get(int(run.github_run_id))
                 next_newer = runs[index - 1] if index > 0 else None
                 window_end = (
                     _as_utc(next_newer.created_at_remote)
@@ -1061,8 +1162,17 @@ class ImageBuildMonitorService:
                             "completed_at": _iso(run.completed_at_remote),
                             "url": _run_url(build_wf, run),
                         },
-                        "publication": self._serialize_publication(publication),
-                        "smoke_runs": smoke_items,
+                        "publication": self._serialize_publication(
+                            publication,
+                            include_internal=include_internal,
+                        ),
+                        "smoke_runs": [
+                            filter_smoke_binding(
+                                item,
+                                include_internal=include_internal,
+                            )
+                            for item in smoke_items
+                        ],
                         "all_green": bool(
                             publication_ready
                             and all_green
@@ -1101,6 +1211,8 @@ class ImageBuildMonitorService:
         archive: ImageBuildMonitorArchive,
         target: ImageBuildMonitorTarget,
         wf: ReleaseWorkflow,
+        *,
+        include_internal: bool = True,
     ) -> dict[str, Any]:
         return {
             "id": archive.id,
@@ -1117,8 +1229,18 @@ class ImageBuildMonitorService:
             "build_run_url": archive.build_run_url,
             "image_tag": archive.image_tag,
             "report_url": archive.report_url,
-            "images": archive.images or [],
-            "smoke_summary": archive.smoke_summary or [],
+            "images": serialize_images_for_view(
+                _enrich_publication_images(archive.images),
+                include_internal=include_internal,
+            ),
+            "smoke_summary": [
+                filter_smoke_binding(
+                    item,
+                    include_internal=include_internal,
+                )
+                for item in (archive.smoke_summary or [])
+                if isinstance(item, dict)
+            ],
             "archived_at": _iso(archive.archived_at),
         }
 
@@ -1127,6 +1249,7 @@ class ImageBuildMonitorService:
         *,
         page: int = 1,
         page_size: int = 20,
+        include_internal: bool = True,
     ) -> dict[str, Any]:
         total = int(
             (
@@ -1159,7 +1282,12 @@ class ImageBuildMonitorService:
             "page": page,
             "page_size": page_size,
             "items": [
-                self._serialize_archive(archive, target, wf)
+                self._serialize_archive(
+                    archive,
+                    target,
+                    wf,
+                    include_internal=include_internal,
+                )
                 for archive, target, wf in rows
             ],
         }
