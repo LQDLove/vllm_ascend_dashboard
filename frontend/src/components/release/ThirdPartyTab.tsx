@@ -37,6 +37,7 @@ import CompatGateTab from './CompatGateTab'
 import CompatAttributionTab from './CompatAttributionTab'
 import BranchPreflightTab from './BranchPreflightTab'
 import DependencyGovernanceTab from './DependencyGovernanceTab'
+import ModuleOverviewTab from './ModuleOverviewTab'
 import RuntimeSignalsCard from './RuntimeSignalsCard'
 import RunPickerModal from './RunPickerModal'
 import RunStatusTag from './RunStatusTag'
@@ -846,6 +847,7 @@ function BaselineModal({
 interface ThirdPartyTabProps {
   selectedIds: number[] | null
   workflows?: Workflow[]
+  onOpenAiEvaluation?: () => void
 }
 
 function CategoryComponentTable({
@@ -1414,7 +1416,11 @@ function ExemptionModal({
   )
 }
 
-function ThirdPartyTab({ selectedIds, workflows: externalWorkflows }: ThirdPartyTabProps) {
+function ThirdPartyTab({
+  selectedIds,
+  workflows: externalWorkflows,
+  onOpenAiEvaluation,
+}: ThirdPartyTabProps) {
   const can = usePermissions()
   const canEditBaseline = can('release.baseline')
   const canExempt = can('release.exempt')
@@ -1424,7 +1430,7 @@ function ThirdPartyTab({ selectedIds, workflows: externalWorkflows }: ThirdParty
   const chartTooltipContentStyle = useMemo(() => chartTooltipStyle(chartPalette), [chartPalette])
   /* ─── 工作流 & 执行选择 ─── */
   const [wfId, setWfId] = useState<number | undefined>()
-  const [activeTab, setActiveTab] = useState('branch')
+  const [activeTab, setActiveTab] = useState('overview')
   const [branch, setBranch] = useState<string | undefined>()
   const [sharedBranches, setSharedBranches] = useState<ThirdPartyBranchInfo[]>([])
   const [sharedBranchSource, setSharedBranchSource] = useState('')
@@ -4893,7 +4899,7 @@ function ThirdPartyTab({ selectedIds, workflows: externalWorkflows }: ThirdParty
                 <div className="ws-table-scroll tp-table-top" tabIndex={0} role="region" aria-label="按规则类型预检风险表">
                   <Table
                     size="small"
-                    pagination={false}
+                    pagination={{ pageSize: 10, showSizeChanger: true, showTotal: (total: number) => `共 ${total} 条` }}
                     rowKey="name"
                     scroll={{ x: 'max-content' }}
                     dataSource={metricsTrend.risk_top_rules || []}
@@ -4906,7 +4912,7 @@ function ThirdPartyTab({ selectedIds, workflows: externalWorkflows }: ThirdParty
                 <div className="ws-table-scroll tp-table-top" tabIndex={0} role="region" aria-label="按组件预检风险表">
                   <Table
                     size="small"
-                    pagination={false}
+                    pagination={{ pageSize: 10, showSizeChanger: true, showTotal: (total: number) => `共 ${total} 条` }}
                     rowKey="name"
                     scroll={{ x: 'max-content' }}
                     dataSource={metricsTrend.risk_top_components || []}
@@ -4955,7 +4961,7 @@ function ThirdPartyTab({ selectedIds, workflows: externalWorkflows }: ThirdParty
                 <div className="ws-table-scroll" tabIndex={0} role="region" aria-label="失败归因高频组件表">
                   <Table
                     size="small"
-                    pagination={false}
+                    pagination={{ pageSize: 10, showSizeChanger: true, showTotal: (total: number) => `共 ${total} 条` }}
                     rowKey="component"
                     scroll={{ x: 'max-content' }}
                     dataSource={metricsTrend.attribution_summary.top_components}
@@ -5125,7 +5131,7 @@ function ThirdPartyTab({ selectedIds, workflows: externalWorkflows }: ThirdParty
                 <div className="ws-table-scroll" tabIndex={0} role="region" aria-label="事件类型统计表">
                   <Table
                     size="small"
-                    pagination={false}
+                    pagination={{ pageSize: 10, showSizeChanger: true, showTotal: (total: number) => `共 ${total} 条` }}
                     rowKey="event"
                     scroll={{ x: 'max-content' }}
                     dataSource={metricsTrend.event_breakdown}
@@ -5339,7 +5345,7 @@ function ThirdPartyTab({ selectedIds, workflows: externalWorkflows }: ThirdParty
             <div className="ws-table-scroll" tabIndex={0} role="region" aria-label="指标异常且预检阻断的构建列表">
               <Table
                 size="small"
-                pagination={false}
+                pagination={{ pageSize: 10, showSizeChanger: true, showTotal: (total: number) => `共 ${total} 条` }}
                 scroll={{ x: 'max-content' }}
                 rowKey="run_id"
                 dataSource={metricsTrend.combined_risk_runs}
@@ -5362,7 +5368,7 @@ function ThirdPartyTab({ selectedIds, workflows: externalWorkflows }: ThirdParty
             <div className="ws-table-scroll" tabIndex={0} role="region" aria-label="最近异常列表">
               <Table
                 size="small"
-                pagination={false}
+                pagination={{ pageSize: 10, showSizeChanger: true, showTotal: (total: number) => `共 ${total} 条` }}
                 scroll={{ x: 'max-content' }}
                 rowKey={(record) => `${record.run_id}-${record.metric}`}
                 dataSource={metricsTrend.anomalies}
@@ -5376,6 +5382,22 @@ function ThirdPartyTab({ selectedIds, workflows: externalWorkflows }: ThirdParty
   )
 
   const tabItems: TabsProps['items'] = [
+    {
+      key: 'overview',
+      label: <span><SafetyOutlined /> 治理总览</span>,
+      children: activeTab === 'overview' ? (
+        <ModuleOverviewTab
+          workflowId={wfId}
+          branch={branch}
+          onNavigate={setActiveTab}
+          onOpenAiEvaluation={onOpenAiEvaluation}
+          onOpenRun={(runId) => {
+            setSelectedRunId(runId)
+            setActiveTab('inspection')
+          }}
+        />
+      ) : null,
+    },
     {
       key: 'branch',
       label: <span><BranchesOutlined /> 分支提前预检</span>,

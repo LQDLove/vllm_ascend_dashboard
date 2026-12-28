@@ -112,6 +112,9 @@
 | POST | `/alerts/{id}/resolve` | 手动恢复 |
 | POST | `/alerts/{id}/renotify` | 重新发送通知 |
 | POST | `/check` | 立即执行一次检测 |
+| GET | `/targets/{id}/runs/{run_id}/publication` | 读取并缓存镜像构建 run 的 build-info 发布信息 |
+| GET | `/lineage?days_back=14` | 镜像构建与 Nightly 冒烟配套批次 |
+| GET | `/archives?page=&page_size=` | 全绿后的镜像版本归档记录 |
 
 权限：登录用户可查看；新增/修改/删除/检测等写操作要求 admin。
 
@@ -123,10 +126,13 @@
 
 1. 顶部操作：时间范围、立即检测、新增监控。
 2. 汇总卡片：监控目标数、今日运行、失败、未触发、卡住、未处理告警。
-3. 监控目标表：workflow、仓库、cron、容忍窗口、收件人、最近状态、操作（编辑/删除/查看 run）。
+3. 监控目标表：镜像构建为上级目标，Nightly 冒烟为其下级；支持配置所属上级、对应镜像芯片与是否参与归档判定。
 4. 告警列表：类型、级别、状态、workflow、标题、首次/最近发现、通知结果、操作（确认/恢复/重发）。
 5. 配置弹窗：workflow 选择、cron、时区、容忍窗口、卡住阈值、收件人、通知开关、冷却时间。
-6. 最近 run 抽屉：时间线展示状态、分支、耗时、GitHub 链接。
+6. 最近 run 抽屉：时间线展示状态、分支、耗时、GitHub 链接；镜像构建 run 可查看 build-info 中的镜像标签、SWR 地址、digest 和源码提交。
+7. 「镜像归档」页签：展示镜像构建与 Nightly 冒烟的配套批次，以及所有冒烟流程全绿后自动生成的当日归档版本。
+
+配套批次除时间顺序外，还会按镜像芯片从 build-info 发布信息中解析该批次的 Nightly 稳定标签、唯一构建标签、SWR 稳定地址和 Digest。冒烟运行匹配时必须同时满足定时触发成功以及该芯片对应的镜像版本可解析，避免仅有时间关系但没有对应镜像版本的运行被判定为全绿。
 
 ## 8. 调度与运维
 
@@ -134,7 +140,7 @@
 - `.env`：
   - `IMAGE_BUILD_MONITOR_ENABLED=true`
   - `IMAGE_BUILD_MONITOR_INTERVAL_MINUTES=10`
-- 迁移脚本：`database/migrations/image_build_monitor.py`，由 `database/migrations/migrate.py` 统一执行，不触碰用户数据。
+- 迁移脚本：`database/migrations/image_build_monitor.py` 与 `database/migrations/image_build_monitor_lineage.py`，由 `database/migrations/migrate.py` 统一执行，不触碰用户数据。
 
 ## 9. 实施阶段
 
