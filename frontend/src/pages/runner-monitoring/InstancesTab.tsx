@@ -52,10 +52,36 @@ const runningSeconds = (startedAt?: string | null) => {
 
 const JobCell = ({ job }: { job: RunnerCurrentJob }) => (
   <Space direction="vertical" size={1}>
-    <Space wrap size={6}>
-      <Text strong>{job.job_name || job.workflow_name || '未命名 Job'}</Text>
-      {job.repository && <Text type="secondary">{job.repository}</Text>}
-    </Space>
+    <Tooltip title={job.job_name || job.workflow_name || '未命名 Job'}>
+      <Text
+        strong
+        style={{
+          display: 'block',
+          maxWidth: 280,
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+          whiteSpace: 'nowrap',
+        }}
+      >
+        {job.job_name || job.workflow_name || '未命名 Job'}
+      </Text>
+    </Tooltip>
+    {job.repository && (
+      <Tooltip title={job.repository}>
+        <Text
+          type="secondary"
+          style={{
+            display: 'block',
+            maxWidth: 280,
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {job.repository}
+        </Text>
+      </Tooltip>
+    )}
     <Space wrap size={8}>
       <Text type="secondary" style={{ fontVariantNumeric: 'tabular-nums' }}>
         已运行 {formatDuration(runningSeconds(job.started_at))}

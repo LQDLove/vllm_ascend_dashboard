@@ -1,5 +1,7 @@
 import api from './api'
 
+const RUNNER_REQUEST_TIMEOUT = 120_000
+
 export interface RunnerClusterHealth {
   cluster_name: string
   status: 'ok' | 'partial' | 'stale' | 'failed' | string
@@ -108,6 +110,7 @@ export interface RunnerInstanceFilters {
 export const listRunnerInstances = async (filters: RunnerInstanceFilters = {}) => {
   const response = await api.get<RunnerInstanceListResponse>('/runners/instances', {
     params: Object.fromEntries(Object.entries(filters).filter(([, value]) => Boolean(value))),
+    timeout: RUNNER_REQUEST_TIMEOUT,
   })
   return response.data
 }
@@ -115,7 +118,7 @@ export const listRunnerInstances = async (filters: RunnerInstanceFilters = {}) =
 export const listRunnerJobs = async (runnerName: string, limit = 20) => {
   const response = await api.get<RunnerJob[]>(
     `/runners/instances/${encodeURIComponent(runnerName)}/jobs`,
-    { params: { limit } },
+    { params: { limit }, timeout: RUNNER_REQUEST_TIMEOUT },
   )
   return response.data
 }
@@ -146,7 +149,9 @@ export interface RunnerOverviewResponse {
 }
 
 export const getRunnerOverview = async () => {
-  const response = await api.get<RunnerOverviewResponse>('/runners/overview')
+  const response = await api.get<RunnerOverviewResponse>('/runners/overview', {
+    timeout: RUNNER_REQUEST_TIMEOUT,
+  })
   return response.data
 }
 
@@ -162,6 +167,7 @@ export const listRunnerJobFeed = async (filters: RunnerJobFilters = {}) => {
     params: Object.fromEntries(
       Object.entries(filters).filter(([, value]) => value !== undefined && value !== ''),
     ),
+    timeout: RUNNER_REQUEST_TIMEOUT,
   })
   return response.data
 }
@@ -216,7 +222,9 @@ export interface RunnerPoolListResponse {
 }
 
 export const getRunnerPools = async () => {
-  const response = await api.get<RunnerPoolListResponse>('/runners/pools')
+  const response = await api.get<RunnerPoolListResponse>('/runners/pools', {
+    timeout: RUNNER_REQUEST_TIMEOUT,
+  })
   return response.data
 }
 
@@ -241,7 +249,9 @@ export interface RunnerAlertResponse {
 }
 
 export const getRunnerAlerts = async () => {
-  const response = await api.get<RunnerAlertResponse>('/runners/alerts')
+  const response = await api.get<RunnerAlertResponse>('/runners/alerts', {
+    timeout: RUNNER_REQUEST_TIMEOUT,
+  })
   return response.data
 }
 
@@ -266,7 +276,10 @@ export interface RunnerTrendResponse {
 }
 
 export const getRunnerTrend = async (hours = 24) => {
-  const response = await api.get<RunnerTrendResponse>('/runners/trend', { params: { hours } })
+  const response = await api.get<RunnerTrendResponse>('/runners/trend', {
+    params: { hours },
+    timeout: RUNNER_REQUEST_TIMEOUT,
+  })
   return response.data
 }
 
@@ -294,12 +307,16 @@ export interface RunnerCapacityResponse {
 }
 
 export const getRunnerCapacity = async () => {
-  const response = await api.get<RunnerCapacityResponse>('/runners/capacity')
+  const response = await api.get<RunnerCapacityResponse>('/runners/capacity', {
+    timeout: RUNNER_REQUEST_TIMEOUT,
+  })
   return response.data
 }
 
 export const getRunnerCrdSample = async () => {
-  const response = await api.get('/runners/diagnostics/crd-sample')
+  const response = await api.get('/runners/diagnostics/crd-sample', {
+    timeout: RUNNER_REQUEST_TIMEOUT,
+  })
   return response.data
 }
 
@@ -324,7 +341,9 @@ export interface RunnerDataQualityResponse {
 }
 
 export const getRunnerDataQuality = async () => {
-  const response = await api.get<RunnerDataQualityResponse>('/runners/data-quality')
+  const response = await api.get<RunnerDataQualityResponse>('/runners/data-quality', {
+    timeout: RUNNER_REQUEST_TIMEOUT,
+  })
   return response.data
 }
 
@@ -334,6 +353,6 @@ export const refreshRunnerCollection = async () => {
     repositories: number
     errors: Array<Record<string, unknown>>
     clusters: RunnerClusterHealth[]
-  }>('/runners/refresh')
+  }>('/runners/refresh', undefined, { timeout: RUNNER_REQUEST_TIMEOUT })
   return response.data
 }

@@ -14,6 +14,32 @@ import { formatDuration, formatTime, JobStatusTag, RunnerLink, TimeText } from '
 
 const { Text } = Typography
 
+const SingleLineText = ({
+  text,
+  strong = false,
+  secondary = false,
+}: {
+  text: string
+  strong?: boolean
+  secondary?: boolean
+}) => (
+  <Tooltip title={text}>
+    <Text
+      strong={strong}
+      type={secondary ? 'secondary' : undefined}
+      style={{
+        display: 'block',
+        maxWidth: '100%',
+        overflow: 'hidden',
+        textOverflow: 'ellipsis',
+        whiteSpace: 'nowrap',
+      }}
+    >
+      {text}
+    </Text>
+  </Tooltip>
+)
+
 const statusOptions = [
   { value: 'queued', label: '排队中' },
   { value: 'in_progress', label: '运行中' },
@@ -54,18 +80,16 @@ export default function JobsTab({
     {
       title: '仓库 / Job',
       key: 'job',
-      width: 300,
+      width: 360,
       render: (_, record) => (
-        <Space direction="vertical" size={1}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0, width: '100%' }}>
           <RunnerLink repository={record.repository} />
-          <Space size={6}>
-            <Text strong>{record.job_name || record.workflow_name || '-'}</Text>
-            {record.workflow_name && record.workflow_name !== record.job_name && (
-              <Text type="secondary">{record.workflow_name}</Text>
-            )}
-          </Space>
+          <SingleLineText text={record.job_name || record.workflow_name || '-'} strong />
+          {record.workflow_name && record.workflow_name !== record.job_name && (
+            <SingleLineText text={record.workflow_name} secondary />
+          )}
           {record.hardware && <Tag bordered={false}>{record.hardware}</Tag>}
-        </Space>
+        </div>
       ),
     },
     {

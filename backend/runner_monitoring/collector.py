@@ -16,6 +16,7 @@ API code so the field mapping can be tested without a cluster.
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 from datetime import UTC, datetime
 from typing import Any
@@ -28,6 +29,8 @@ from infrastructure.clients.kubernetes_client import (
     list_all_autoscaling_runner_sets,
     list_all_ephemeral_runners,
     list_ephemeral_runners,
+    list_namespaced_autoscaling_runner_sets,
+    list_namespaces,
     list_pods,
 )
 from infrastructure.persistence.models import KubernetesClusterConfig
@@ -40,6 +43,11 @@ RUNNER_LABEL_SELECTOR = "actions-ephemeral-runner=true"
 _RUNNER_FINAL_PHASES = {"succeeded", "failed", "outdated"}
 _RUNNER_FAILED_PHASES = {"failed", "outdated"}
 _NAMESPACE_SEPARATOR = ","
+_CLUSTER_WIDE_TIMEOUT_SECONDS = 25
+_NAMESPACE_TIMEOUT_SECONDS = 20
+_NAMESPACE_DISCOVERY_TIMEOUT_SECONDS = 10
+_RUNNER_NAMESPACE_MARKERS = ("runner", "arc", "actions", "github")
+_DEFAULT_RUNNER_NAMESPACES = ("arc-runners", "actions-runner-system", "arc-systems")
 
 
 class RunnerCollectionError(RuntimeError):
@@ -100,9 +108,12 @@ def _api_exception_message(exc: ApiException) -> str:
     status = getattr(exc, "status", None)
     reason = str(getattr(exc, "reason", "") or "").strip()
     if status == 401:
-        return "Kubernetes 鉴权失败（401），请检查 kubeconfig 凭据是否过期"
+        return "Kubernetes 鉴权失败（401），kubeconfig 凭据可能已过期，请在集群配置中更新 kubeconfig"
     if status == 403:
-        return "Kubernetes 权限不足（403），无法读取 ARC 资源"
+        return (
+            "Kubernetes 权限不足（403），无法读取 ARC 资源。请为凭据授予 "
+            "EphemeralRunner/AutoscalingRunnerSet 的集群级 list 权限，或在集群配置的命名空间列表中加入 Runner 所在命名空间"
+        )
     if status == 404:
         return "目标资源不存在（404）"
     if status and status >= 500:
@@ -148,121 +159,283 @@ def _is_forbidden(exc: BaseException) -> bool:
     return "forbidden" in str(exc).lower()
 
 
-async def _list_runners(api_client: Any, cluster: KubernetesClusterConfig) -> list[dict[str, Any]]:
-    """List runners cluster-wide, falling back to configured namespaces on 403."""
+def _is_timeout(exc: BaseException) -> bool:
+    return isinstance(exc, (TimeoutError, asyncio.TimeoutError)) or "timed out" in str(exc).lower()
+
+
+class _NamespaceResolver:
+    """Discover candidate namespaces once for a cluster collection attempt."""
+
+    def __init__(self, api_client: Any, cluster: KubernetesClusterConfig) -> None:
+        self.api_client = api_client
+        self.cluster = cluster
+        self._namespaces: list[str] | None = None
+        self._task: asyncio.Task[list[str]] | None = None
+
+    async def get(self) -> list[str]:
+        if self._namespaces is not None:
+            return list(self._namespaces)
+        if self._task is None:
+            self._task = asyncio.create_task(self._discover())
+        try:
+            self._namespaces = await self._task
+        except Exception as exc:  # noqa: BLE001 - namespace discovery is best effort
+            logger.debug("Namespace discovery failed for %s: %s", self.cluster.name, exc)
+            self._namespaces = _configured_namespaces(self.cluster)
+        return list(self._namespaces)
+
+    async def _discover(self) -> list[str]:
+        names = _configured_namespaces(self.cluster)
+
+        def add(name: Any) -> None:
+            value = str(name or "").strip()
+            if value and value not in names:
+                names.append(value)
+
+        for namespace in _DEFAULT_RUNNER_NAMESPACES:
+            add(namespace)
+        try:
+            namespaces = await asyncio.wait_for(
+                list_namespaces(self.api_client),
+                timeout=_NAMESPACE_DISCOVERY_TIMEOUT_SECONDS,
+            )
+            discovered = [
+                str(_get(_get(item, "metadata", {}) or {}, "name") or "")
+                for item in namespaces
+            ]
+            discovered = [name for name in discovered if name]
+            if len(discovered) <= 20:
+                candidates = discovered
+            else:
+                candidates = [
+                    name
+                    for name in discovered
+                    if any(marker in name.lower() for marker in _RUNNER_NAMESPACE_MARKERS)
+                ]
+            for namespace in candidates:
+                add(namespace)
+        except Exception as exc:  # noqa: BLE001 - RBAC may forbid listing namespaces
+            logger.debug("Unable to list namespaces for %s: %s", self.cluster.name, exc)
+        return names
+
+
+async def _safe(coro: Any) -> tuple[Any, BaseException | None]:
+    try:
+        return await coro, None
+    except Exception as exc:  # noqa: BLE001 - each enrichment degrades independently
+        return None, exc
+
+
+async def _namespaced_runners(
+    api_client: Any,
+    namespace: str,
+) -> tuple[list[dict[str, Any]] | None, BaseException | None]:
+    try:
+        runners = await asyncio.wait_for(
+            list_ephemeral_runners(api_client, namespace),
+            timeout=_NAMESPACE_TIMEOUT_SECONDS,
+        )
+        return list(runners), None
+    except Exception as exc:  # noqa: BLE001
+        return None, exc
+
+
+async def _list_runners(
+    api_client: Any,
+    cluster: KubernetesClusterConfig,
+    resolver: _NamespaceResolver,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """List runners cluster-wide, falling back to namespace scope on 403/timeout."""
 
     try:
-        return list(await list_all_ephemeral_runners(api_client))
+        runners = await asyncio.wait_for(
+            list_all_ephemeral_runners(api_client),
+            timeout=_CLUSTER_WIDE_TIMEOUT_SECONDS,
+        )
+        return list(runners), []
     except Exception as exc:
         if _is_not_found(exc):
             logger.info("Cluster %s does not have the ARC EphemeralRunner CRD", cluster.name)
-            return []
-        if not _is_forbidden(exc):
+            return [], []
+        if not (_is_forbidden(exc) or _is_timeout(exc)):
             raise
-        namespaces = _configured_namespaces(cluster)
+        namespaces = await resolver.get()
         if not namespaces:
             raise
+        results = await asyncio.gather(
+            *(_namespaced_runners(api_client, namespace) for namespace in namespaces)
+        )
         items: list[dict[str, Any]] = []
         seen: set[str] = set()
-        last_error: Exception | None = None
-        for namespace in namespaces:
-            try:
-                runners = await list_ephemeral_runners(api_client, namespace)
-            except Exception as namespace_exc:
-                last_error = namespace_exc
-                if _is_not_found(namespace_exc):
-                    continue
+        accessible: list[str] = []
+        errors: list[BaseException] = []
+        for namespace, (runners, error) in zip(namespaces, results, strict=True):
+            if error is not None:
+                if not _is_not_found(error):
+                    errors.append(error)
                 continue
-            for runner in runners:
+            accessible.append(namespace)
+            for runner in runners or []:
                 key = f"{namespace}/{(runner.get('metadata') or {}).get('name') or ''}"
                 if key not in seen:
                     seen.add(key)
                     items.append(runner)
-        if not items and last_error is not None and not _is_not_found(last_error):
-            raise last_error
-        return items
+        if accessible:
+            message, _ = describe_collection_error(exc)
+            warnings = [
+                f"集群级 Runner 列表不可用（{message}），已按命名空间读取：{', '.join(accessible)}"
+            ]
+            if errors:
+                error_message, _ = describe_collection_error(errors[0])
+                warnings.append(f"部分命名空间读取失败：{error_message}")
+            return items, warnings
+        error = errors[0] if errors else exc
+        message, code = describe_collection_error(error)
+        raise RunnerCollectionError(
+            f"{message}；已尝试命名空间：{', '.join(namespaces)}",
+            code=code,
+        ) from error
+
+
+async def _namespaced_runner_sets(
+    api_client: Any,
+    namespace: str,
+) -> tuple[list[dict[str, Any]] | None, BaseException | None]:
+    try:
+        runner_sets = await asyncio.wait_for(
+            list_namespaced_autoscaling_runner_sets(api_client, namespace),
+            timeout=_NAMESPACE_TIMEOUT_SECONDS,
+        )
+        return list(runner_sets), None
+    except Exception as exc:  # noqa: BLE001
+        return None, exc
 
 
 async def _list_runner_sets(
-    api_client: Any, cluster: KubernetesClusterConfig
-) -> list[dict[str, Any]]:
+    api_client: Any,
+    cluster: KubernetesClusterConfig,
+    resolver: _NamespaceResolver,
+) -> tuple[list[dict[str, Any]], list[str]]:
     """List AutoscalingRunnerSet objects; absence is not a collection failure."""
 
     try:
-        return list(await list_all_autoscaling_runner_sets(api_client))
+        runner_sets = await asyncio.wait_for(
+            list_all_autoscaling_runner_sets(api_client),
+            timeout=_CLUSTER_WIDE_TIMEOUT_SECONDS,
+        )
+        return list(runner_sets), []
     except Exception as exc:
         if _is_not_found(exc):
-            return []
-        if not _is_forbidden(exc):
+            return [], []
+        if not (_is_forbidden(exc) or _is_timeout(exc)):
             raise
-        namespaces = _configured_namespaces(cluster)
+        namespaces = await resolver.get()
         if not namespaces:
             raise
-        from infrastructure.clients.kubernetes_client import list_namespaced_autoscaling_runner_sets
-
+        results = await asyncio.gather(
+            *(_namespaced_runner_sets(api_client, namespace) for namespace in namespaces)
+        )
         items: list[dict[str, Any]] = []
-        last_error: Exception | None = None
-        for namespace in namespaces:
-            try:
-                items.extend(await list_namespaced_autoscaling_runner_sets(api_client, namespace))
-            except Exception as namespace_exc:
-                last_error = namespace_exc
-                if _is_not_found(namespace_exc):
-                    continue
+        accessible: list[str] = []
+        errors: list[BaseException] = []
+        for namespace, (runner_sets, error) in zip(namespaces, results, strict=True):
+            if error is not None:
+                if not _is_not_found(error):
+                    errors.append(error)
                 continue
-        if not items and last_error is not None and not _is_not_found(last_error):
-            raise last_error
-        return items
+            accessible.append(namespace)
+            items.extend(runner_sets or [])
+        if accessible:
+            message, _ = describe_collection_error(exc)
+            warnings = [
+                f"集群级 AutoscalingRunnerSet 列表不可用（{message}），已按命名空间读取：{', '.join(accessible)}"
+            ]
+            if errors:
+                error_message, _ = describe_collection_error(errors[0])
+                warnings.append(f"部分命名空间读取失败：{error_message}")
+            return items, warnings
+        error = errors[0] if errors else exc
+        message, code = describe_collection_error(error)
+        raise RunnerCollectionError(
+            f"{message}；已尝试命名空间：{', '.join(namespaces)}",
+            code=code,
+        ) from error
 
 
-async def _list_runner_pods(
+async def _list_runner_pods_cluster_wide(api_client: Any) -> list[Any]:
+    pods = await asyncio.wait_for(
+        list_pods(api_client, None, RUNNER_LABEL_SELECTOR),
+        timeout=_CLUSTER_WIDE_TIMEOUT_SECONDS,
+    )
+    return list(pods)
+
+
+async def _namespaced_pods(
     api_client: Any,
-    cluster: KubernetesClusterConfig,
-    runner_names: dict[tuple[str, str], str],
-) -> list[Any]:
-    """List runner Pods, using configured/observed namespaces as a fallback."""
-
-    if not runner_names:
-        return []
+    namespace: str,
+    label_selector: str | None,
+) -> tuple[list[Any] | None, BaseException | None]:
     try:
-        pods = list(await list_pods(api_client, None, RUNNER_LABEL_SELECTOR))
-        if pods:
-            return pods
-    except Exception as exc:
-        if not _is_forbidden(exc):
-            raise
+        pods = await asyncio.wait_for(
+            list_pods(api_client, [namespace], label_selector),
+            timeout=_NAMESPACE_TIMEOUT_SECONDS,
+        )
+        return list(pods), None
+    except Exception as exc:  # noqa: BLE001
+        return None, exc
 
+
+async def _list_runner_pods_fallback(
+    api_client: Any,
+    runner_names: dict[tuple[str, str], str],
+    resolver: _NamespaceResolver,
+) -> tuple[list[Any], list[str]]:
     namespaces = list(
         dict.fromkeys(
-            _configured_namespaces(cluster)
+            await resolver.get()
             + [namespace for namespace, _ in runner_names if namespace]
         )
     )
     if not namespaces:
-        return []
-    pods = []
-    last_error: Exception | None = None
-    for namespace in namespaces:
-        try:
-            pods.extend(await list_pods(api_client, [namespace], RUNNER_LABEL_SELECTOR))
-        except Exception as exc:
-            last_error = exc
+        return [], []
+    results = await asyncio.gather(
+        *(_namespaced_pods(api_client, namespace, RUNNER_LABEL_SELECTOR) for namespace in namespaces)
+    )
+    pods: list[Any] = []
+    accessible: list[str] = []
+    errors: list[BaseException] = []
+    for namespace, (namespace_pods, error) in zip(namespaces, results, strict=True):
+        if error is not None:
+            if not _is_not_found(error):
+                errors.append(error)
+            continue
+        accessible.append(namespace)
+        pods.extend(namespace_pods or [])
+
     # Older ARC versions did not always set the selector label. Do a bounded
-    # name match inside runner namespaces before giving up on node information.
-    if not pods and runner_names:
-        for namespace in namespaces:
-            try:
-                namespace_pods = await list_pods(api_client, [namespace], None)
-            except Exception as exc:
-                last_error = exc
+    # name match inside accessible namespaces before giving up on node data.
+    if not pods and accessible:
+        second_pass = await asyncio.gather(
+            *(_namespaced_pods(api_client, namespace, None) for namespace in accessible)
+        )
+        for _, (namespace_pods, error) in zip(accessible, second_pass, strict=True):
+            if error is not None:
+                if not _is_not_found(error):
+                    errors.append(error)
                 continue
-            for pod in namespace_pods:
+            for pod in namespace_pods or []:
                 pod_meta = _metadata(pod)
                 if (pod_meta.get("namespace"), pod_meta.get("name")) in runner_names:
                     pods.append(pod)
-    if not pods and last_error is not None:
-        raise last_error
-    return pods
+    if accessible:
+        warnings = []
+        if errors:
+            message, _ = describe_collection_error(errors[0])
+            warnings.append(f"部分命名空间 Runner Pod 读取失败：{message}")
+        return pods, warnings
+    if errors:
+        raise errors[0]
+    return [], []
 
 
 def _pod_info(pod: Any | None) -> dict[str, Any]:
@@ -647,8 +820,23 @@ async def _collect_cluster_live(cluster: KubernetesClusterConfig) -> dict[str, A
     factory = KubernetesClientFactory()
     api_client = await factory.create_api_client(cluster)
     warnings: list[str] = []
+    resolver = _NamespaceResolver(api_client, cluster)
+    runner_task: asyncio.Task[Any] | None = None
+    sets_task: asyncio.Task[Any] | None = None
+    pods_task: asyncio.Task[Any] | None = None
     try:
-        runners = await _list_runners(api_client, cluster)
+        # All three cluster-wide reads are independent and can be slow on large
+        # clusters. Run them concurrently so one slow resource does not add its
+        # latency to the other two.
+        runner_task = asyncio.create_task(_list_runners(api_client, cluster, resolver))
+        sets_task = asyncio.create_task(_list_runner_sets(api_client, cluster, resolver))
+        pods_task = asyncio.create_task(_list_runner_pods_cluster_wide(api_client))
+
+        runners_result, runners_error = await _safe(runner_task)
+        if runners_error is not None:
+            raise runners_error
+        runners, runner_warnings = runners_result
+        warnings.extend(runner_warnings)
         runner_names = {
             (str((runner.get("metadata") or {}).get("namespace") or ""), str((runner.get("metadata") or {}).get("name") or "")): str(
                 (runner.get("metadata") or {}).get("name") or ""
@@ -656,25 +844,52 @@ async def _collect_cluster_live(cluster: KubernetesClusterConfig) -> dict[str, A
             for runner in runners
         }
 
-        async def optional(coro):
-            try:
-                return await coro, None
-            except Exception as exc:  # noqa: BLE001 - optional enrichment degrades independently
-                return None, exc
-
-        (sets_result, sets_error), (pods_result, pods_error) = await asyncio.gather(
-            optional(_list_runner_sets(api_client, cluster)),
-            optional(_list_runner_pods(api_client, cluster, runner_names)),
-        )
-        runner_sets = list(sets_result or []) if sets_error is None else []
-        pods = list(pods_result or []) if pods_error is None else []
+        sets_result, sets_error = await _safe(sets_task)
+        runner_sets: list[dict[str, Any]] = []
         if sets_error is not None:
             message, _ = describe_collection_error(sets_error)
             warnings.append(f"无法读取 AutoscalingRunnerSet，资源池与标签信息可能不完整：{message}")
-        if pods_error is not None:
-            message, _ = describe_collection_error(pods_error)
-            warnings.append(f"无法读取 Runner Pod，节点与调度信息可能不完整：{message}")
+        else:
+            runner_sets, set_warnings = sets_result
+            warnings.extend(set_warnings)
+
+        pods: list[Any] = []
+        if runner_names:
+            pods_result, pods_error = await _safe(pods_task)
+            cluster_wide_pods = list(pods_result or []) if pods_error is None else []
+            if pods_error is None and cluster_wide_pods:
+                pods = cluster_wide_pods
+            else:
+                fallback_pods, fallback_error = await _safe(
+                    _list_runner_pods_fallback(api_client, runner_names, resolver)
+                )
+                if fallback_error is None:
+                    pods, pod_warnings = fallback_pods
+                    warnings.extend(pod_warnings)
+                    if pods_error is not None:
+                        message, _ = describe_collection_error(pods_error)
+                        warnings.append(
+                            f"集群级 Runner Pod 列表不可用（{message}），节点与调度信息已按命名空间读取"
+                        )
+                elif pods_error is not None:
+                    message, _ = describe_collection_error(pods_error)
+                    warnings.append(
+                        f"无法读取 Runner Pod，节点与调度信息可能不完整：{message}"
+                    )
+                else:
+                    message, _ = describe_collection_error(fallback_error)
+                    warnings.append(
+                        f"无法读取 Runner Pod，节点与调度信息可能不完整：{message}"
+                    )
     finally:
+        pending = [
+            task for task in (runner_task, sets_task, pods_task)
+            if task is not None and not task.done()
+        ]
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
         await api_client.close()
 
     observed_at = datetime.now(UTC)
@@ -716,19 +931,42 @@ def _attach_pool_counts(pools: list[dict[str, Any]], instances: list[dict[str, A
 async def collect_cluster(
     cluster: KubernetesClusterConfig,
     *,
-    timeout_seconds: float = 45,
+    timeout_seconds: float = 90,
 ) -> dict[str, Any]:
     """Collect one cluster with a bounded wall-clock time."""
 
+    async def collect_once(target: KubernetesClusterConfig) -> dict[str, Any]:
+        try:
+            return await asyncio.wait_for(
+                _collect_cluster_live(target),
+                timeout=timeout_seconds,
+            )
+        except TimeoutError as exc:
+            raise RunnerCollectionError(
+                f"Kubernetes API 在 {int(timeout_seconds)} 秒内未完成响应",
+                code="timeout",
+            ) from exc
+
     try:
-        return await asyncio.wait_for(_collect_cluster_live(cluster), timeout=timeout_seconds)
-    except TimeoutError as exc:
-        raise RunnerCollectionError(
-            f"Kubernetes API 在 {int(timeout_seconds)} 秒内未完成响应",
-            code="timeout",
-        ) from exc
+        return await collect_once(cluster)
     except RunnerCollectionError:
         raise
     except Exception as exc:
+        if (
+            isinstance(exc, ApiException)
+            and getattr(exc, "status", None) == 401
+            and getattr(cluster, "context", None)
+        ):
+            retry_cluster = copy.copy(cluster)
+            retry_cluster.context = None
+            try:
+                return await collect_once(retry_cluster)
+            except Exception as retry_exc:
+                message, code = describe_collection_error(exc)
+                retry_message, _ = describe_collection_error(retry_exc)
+                raise RunnerCollectionError(
+                    f"{message}；使用 kubeconfig 当前 context 重试仍失败：{retry_message}",
+                    code=code,
+                ) from retry_exc
         message, code = describe_collection_error(exc)
         raise RunnerCollectionError(message, code=code) from exc
