@@ -80,6 +80,16 @@ const ROLE_LABEL_MAP: Record<string, string> = {
   super_admin: '超级管理员',
 }
 
+const PREVIEW_STATUS_META: Record<
+  UserImportPreviewRow['status'],
+  { label: string; color: string }
+> = {
+  ok: { label: '可新增', color: 'success' },
+  update: { label: '更新邮箱', color: 'processing' },
+  renamed: { label: '重名改名', color: 'warning' },
+  invalid: { label: '跳过', color: 'error' },
+}
+
 const INITIAL_CONFIG: ConfigValues = {
   usernameColumn: undefined,
   emailColumn: undefined,
@@ -147,6 +157,17 @@ function previewNormalizeSample(
   if (rules.lowercase) value = value.toLowerCase()
   if (rules.removeSpecial) value = value.replace(/[^a-zA-Z0-9_-]/g, '')
   return value.replace(/^[-_]+|[-_]+$/g, '').slice(0, 45)
+}
+
+function measureTextWidth(text: string, fontSize = 14): number {
+  let width = 0
+  for (const char of text) {
+    const code = char.codePointAt(0) ?? 0
+    if (code > 0x2e80) width += fontSize
+    else if (/[A-Z]/.test(char)) width += fontSize * 0.68
+    else width += fontSize * 0.6
+  }
+  return width
 }
 
 function csvCell(value: string | number): string {
@@ -641,20 +662,101 @@ function ImportUsersModal({ open, onClose, onImported, onSuccess }: ImportUsersM
     })
   }, [preview, statusFilter, previewSearch])
 
+  const previewLayout = useMemo(() => {
+    const defaultWidths = {
+      selection: '44px',
+      index: '56px',
+      username: '210px',
+      email: '190px',
+      role: '100px',
+      password: '150px',
+      status: '180px',
+    }
+    if (!preview || preview.rows.length === 0) {
+      return {
+        modalWidth: 'min(960px, calc(100vw - 32px))',
+        widths: defaultWidths,
+      }
+    }
+
+    const clamp = (value: number, min: number, max: number) =>
+      Math.min(max, Math.max(min, value))
+
+    const usernameWidth = clamp(
+      Math.max(
+        ...preview.rows.map((row) => {
+          const top = measureTextWidth(row.username || '—') + (row.renamed ? 62 : 0)
+          const bottom =
+            row.source_username && row.source_username !== row.username
+              ? measureTextWidth(`原值：${row.source_username}`, 12)
+              : 0
+          return Math.max(top, bottom)
+        }),
+      ) + 28,
+      170,
+      460,
+    )
+    const emailWidth = clamp(
+      Math.max(...preview.rows.map((row) => measureTextWidth(row.email || '—'))) + 28,
+      160,
+      420,
+    )
+    const statusWidth = clamp(
+      Math.max(
+        ...preview.rows.map((row) => {
+          const meta = PREVIEW_STATUS_META[row.status] ?? PREVIEW_STATUS_META.ok
+          const detail =
+            row.messages.join('；') || (row.status === 'ok' ? '将作为新成员创建' : '')
+          const labelWidth = measureTextWidth(meta.label) + 20
+          const detailWidth = detail ? measureTextWidth(detail, 13) + 8 : 0
+          return labelWidth + detailWidth
+        }),
+      ) + 28,
+      170,
+      760,
+    )
+
+    const columnParts = [
+      ['selection', 44],
+      ['index', 56],
+      ['username', usernameWidth],
+      ['email', emailWidth],
+      ['role', 100],
+      ['password', 150],
+      ['status', statusWidth],
+    ] as const
+    const total = columnParts.reduce((sum, [, width]) => sum + width, 0)
+    const widths: Record<string, string> = {}
+    let usedPercent = 0
+    columnParts.forEach(([key, width], index) => {
+      const percent =
+        index === columnParts.length - 1
+          ? Number((100 - usedPercent).toFixed(3))
+          : Number(((width / total) * 100).toFixed(3))
+      usedPercent += percent
+      widths[key] = `${percent}%`
+    })
+
+    return {
+      modalWidth: `min(${Math.max(960, Math.ceil(total + 56))}px, calc(100vw - 32px))`,
+      widths,
+    }
+  }, [preview])
+
   const previewColumns: ColumnsType<UserImportPreviewRow> = useMemo(
     () => [
       {
         title: '#',
         dataIndex: 'row_number',
-        width: 56,
+        width: previewLayout.widths.index,
         render: (v: number) => <span style={{ fontVariantNumeric: 'tabular-nums' }}>{v}</span>,
       },
       {
         title: '最终账号',
         dataIndex: 'username',
-        width: 210,
+        width: previewLayout.widths.username,
         render: (value: string, record) => (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+          <div className="um-import-username">
             <Space size={6} wrap>
               <Text code>{value || '—'}</Text>
               {record.renamed && (
@@ -664,7 +766,7 @@ function ImportUsersModal({ open, onClose, onImported, onSuccess }: ImportUsersM
               )}
             </Space>
             {record.source_username && record.source_username !== value && (
-              <Text type="secondary" style={{ fontSize: 12 }}>
+              <Text type="secondary" className="um-import-username__source">
                 原值：{record.source_username}
               </Text>
             )}
@@ -674,14 +776,13 @@ function ImportUsersModal({ open, onClose, onImported, onSuccess }: ImportUsersM
       {
         title: '邮箱',
         dataIndex: 'email',
-        width: 190,
-        ellipsis: true,
+        width: previewLayout.widths.email,
         render: (value: string) => value || <Text type="secondary">—</Text>,
       },
       {
         title: '角色',
         dataIndex: 'role',
-        width: 100,
+        width: previewLayout.widths.role,
         render: (value: string) => (
           <Tag color={value === 'admin' ? 'blue' : 'default'} bordered={false}>
             {ROLE_LABEL_MAP[value] || value}
@@ -691,7 +792,7 @@ function ImportUsersModal({ open, onClose, onImported, onSuccess }: ImportUsersM
       {
         title: '初始密码',
         dataIndex: 'password',
-        width: 150,
+        width: previewLayout.widths.password,
         render: (value: string, record) => {
           const isVisible = revealAllPasswords || revealedRows.has(record.row_number)
           return (
@@ -721,47 +822,26 @@ function ImportUsersModal({ open, onClose, onImported, onSuccess }: ImportUsersM
       {
         title: '校验结果',
         dataIndex: 'status',
-        width: 180,
+        width: previewLayout.widths.status,
         render: (value: UserImportPreviewRow['status'], record) => {
           const detail = record.messages.join('；')
-          if (value === 'invalid') {
-            return (
-              <Tooltip title={detail}>
-                <Tag color="error" bordered={false} style={{ maxWidth: 165, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                  跳过：{detail || '数据无效'}
-                </Tag>
-              </Tooltip>
-            )
-          }
-          if (value === 'renamed') {
-            return (
-              <Tooltip title={detail}>
-                <Tag color="warning" bordered={false} style={{ maxWidth: 165, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                  重名改名
-                </Tag>
-              </Tooltip>
-            )
-          }
-          if (value === 'update') {
-            return (
-              <Tooltip title={detail}>
-                <Tag color="processing" bordered={false} style={{ maxWidth: 165, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                  更新邮箱
-                </Tag>
-              </Tooltip>
-            )
-          }
+          const meta = PREVIEW_STATUS_META[value] ?? PREVIEW_STATUS_META.ok
           return (
-            <Tooltip title={detail || '将作为新成员创建'}>
-              <Tag color="success" bordered={false}>
-                可新增
+            <div className="um-import-status">
+              <Tag color={meta.color} bordered={false} className="um-import-status__tag">
+                {meta.label}
               </Tag>
-            </Tooltip>
+              {(detail || value === 'ok') && (
+                <span className="um-import-status__detail">
+                  {detail || '将作为新成员创建'}
+                </span>
+              )}
+            </div>
           )
         },
       },
     ],
-    [revealAllPasswords, revealedRows],
+    [previewLayout.widths, revealAllPasswords, revealedRows],
   )
 
   const passwordStrength = evaluatePasswordStrength(config.defaultPassword)
@@ -846,8 +926,8 @@ function ImportUsersModal({ open, onClose, onImported, onSuccess }: ImportUsersM
     <Modal
       title="批量导入成员"
       open={open}
-      width={920}
-      className="stripe-modal"
+      width={previewLayout.modalWidth}
+      className="stripe-modal um-import-modal"
       destroyOnHidden
       maskClosable={false}
       closable={!busy}
@@ -1203,7 +1283,7 @@ function ImportUsersModal({ open, onClose, onImported, onSuccess }: ImportUsersM
                 <Input.Password
                   size="small"
                   autoComplete="new-password"
-                  style={{ width: 170 }}
+                  style={{ width: 210 }}
                   placeholder="覆盖密码（至少 6 位）"
                   value={overridePassword}
                   onChange={(e) => setOverridePassword(e.target.value)}
@@ -1234,13 +1314,14 @@ function ImportUsersModal({ open, onClose, onImported, onSuccess }: ImportUsersM
               )}
             </div>
 
-            <div className="ws-table-scroll" tabIndex={0} role="region" aria-label="导入校验预览表">
+            <div className="um-import-table" role="region" aria-label="导入校验预览表">
               <Table<UserImportPreviewRow>
                 size="small"
                 rowKey="row_number"
                 loading={previewing}
                 columns={previewColumns}
                 dataSource={filteredPreviewRows}
+                tableLayout="fixed"
                 locale={{
                   emptyText: (
                     <Empty
@@ -1257,8 +1338,8 @@ function ImportUsersModal({ open, onClose, onImported, onSuccess }: ImportUsersM
                 rowSelection={{
                   selectedRowKeys,
                   onChange: setSelectedRowKeys,
+                  columnWidth: previewLayout.widths.selection,
                 }}
-                scroll={filteredPreviewRows.length > 0 ? { x: 820 } : undefined}
               />
             </div>
           </div>
