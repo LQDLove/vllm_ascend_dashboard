@@ -1630,9 +1630,13 @@ export const listEvaluations = async (
   return response.data
 }
 
-export const getLatestEvaluation = async (workflowId: number | null = null) => {
+export const getLatestEvaluation = async (
+  workflowId: number | null = null,
+  evaluationType?: string,
+) => {
   const params: Record<string, unknown> = {}
   if (workflowId) params.workflow_id = workflowId
+  if (evaluationType) params.evaluation_type = evaluationType
   const response = await api.get<AIEvaluation>('/release-management/evaluations/latest', {
     params,
   })

@@ -5487,12 +5487,16 @@ function ThirdPartyTab({
           </Text>
         </div>
       </section>
-      <Tabs
-        items={tabItems}
-        size="large"
-        activeKey={activeTab}
-        onChange={setActiveTab}
-      />
+      <section className="tp-subtabs-panel" aria-label="三方件监控子视图">
+        <div className="tp-subtabs-caption">三方件监控 · 子视图</div>
+        <Tabs
+          className="tp-subtabs"
+          items={tabItems}
+          size="small"
+          activeKey={activeTab}
+          onChange={setActiveTab}
+        />
+      </section>
 
       {/* 构建执行选择 Modal */}
       <RunPickerModal

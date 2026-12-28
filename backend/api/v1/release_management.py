@@ -1690,10 +1690,13 @@ async def get_latest_evaluation(
     db: DbSession,
     current_user: CurrentUser,
     workflow_id: int = Query(None),
+    evaluation_type: str | None = Query(None),
 ):
     stmt = select(ReleaseAIEvaluation).order_by(ReleaseAIEvaluation.generated_at.desc()).limit(1)
     if workflow_id:
         stmt = stmt.where(ReleaseAIEvaluation.workflow_id == workflow_id)
+    if evaluation_type:
+        stmt = stmt.where(ReleaseAIEvaluation.evaluation_type == evaluation_type)
     result = await db.execute(stmt)
     e = result.scalar_one_or_none()
     if not e:

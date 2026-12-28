@@ -9,6 +9,36 @@
   font-weight: 500;
 }
 
+.third-party-tab .tp-subtabs-panel {
+  margin-block-start: 4px;
+  padding: 8px 14px 14px;
+  border: 1px solid var(--border-subtle, var(--hairline));
+  border-radius: var(--radius-md, 12px);
+  background: var(--surface-subtle, color-mix(in srgb, var(--bg-primary) 94%, var(--brand-500) 6%));
+}
+
+.third-party-tab .tp-subtabs-caption {
+  margin-block-end: 2px;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+
+.third-party-tab .tp-subtabs .ant-tabs-nav {
+  margin-block-end: 12px;
+}
+
+.third-party-tab .tp-subtabs .ant-tabs-tab {
+  padding-block: 7px;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.third-party-tab .tp-subtabs .ant-tabs-tab + .ant-tabs-tab {
+  margin-inline-start: 18px;
+}
+
 .third-party-tab .ws-kpi-item--brand {
   --ws-kpi-value-color: var(--brand-text, var(--brand-700));
 }

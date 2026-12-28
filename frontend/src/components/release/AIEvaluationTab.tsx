@@ -146,32 +146,24 @@ function GaugeChart({ score, size = 'normal' }: { score: number | null; size?: '
 /* ===================== 评估触发区 ===================== */
 
 interface TriggerFormValues {
-  workflow_id: number | undefined
   evaluation_type: string
   date_range: [Dayjs | null, Dayjs | null] | null
   model_name: string | undefined
 }
 
 function TriggerFormSelector({
-  onTrigger, triggerLoading, defaultWorkflow, workflows, defaultRange, onWorkflowChange, disabled,
+  onTrigger, triggerLoading, defaultRange, evaluationType, onEvaluationTypeChange, disabled,
 }: {
   onTrigger: (v: TriggerFormValues) => void
   triggerLoading: boolean
-  defaultWorkflow: number | null
-  workflows: Workflow[]
   defaultRange: [Dayjs | null, Dayjs | null]
-  onWorkflowChange: (id: number | undefined) => void
+  evaluationType: string
+  onEvaluationTypeChange: (value: string) => void
   disabled?: boolean
 }) {
-  const [wfId, setWorkflowId] = useState<number | undefined>(defaultWorkflow ?? undefined)
-  const [evalType, setEvalType] = useState('trustworthiness')
   const [dateRange, setDateRange] = useState<[Dayjs | null, Dayjs | null] | null>(defaultRange ?? null)
   const [modelName, setModelName] = useState<string | undefined>(undefined)
   const [llmProviders, setLlmProviders] = useState<LLMProvider[]>([])
-
-  useEffect(() => {
-    setWorkflowId(defaultWorkflow ?? undefined)
-  }, [defaultWorkflow])
 
   useEffect(() => {
     getLLMProviders().then(setLlmProviders).catch(() => setLlmProviders([]))
@@ -182,22 +174,7 @@ function TriggerFormSelector({
   return (
     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
       <Space wrap size={12}>
-        <Select
-          value={wfId}
-          onChange={(v) => { setWorkflowId(v); onWorkflowChange(v) }}
-          style={{ width: 220 }}
-          placeholder="选择工作流"
-          showSearch
-          filterOption={(input, option) =>
-            String(option?.label ?? '').toLowerCase().includes(input.toLowerCase())
-          }
-          optionFilterProp="label"
-        >
-          {workflows.map((w) => (
-            <Option key={w.id} value={w.id} label={w.workflow_name}>{w.workflow_name}</Option>
-          ))}
-        </Select>
-        <Select value={evalType} onChange={setEvalType} style={{ width: 140 }}>
+        <Select value={evaluationType} onChange={onEvaluationTypeChange} style={{ width: 160 }}>
           <Option value="trustworthiness">可信度评估</Option>
           <Option value="release_readiness">发布就绪评估</Option>
         </Select>
@@ -222,8 +199,7 @@ function TriggerFormSelector({
         loading={triggerLoading}
         disabled={disabled}
         onClick={() => onTrigger({
-          workflow_id: wfId,
-          evaluation_type: evalType,
+          evaluation_type: evaluationType,
           date_range: dateRange,
           model_name: modelName,
         })}
@@ -640,9 +616,10 @@ function LatestEvaluationPanel({
 /* ===================== 历史评估列表 ===================== */
 
 function HistoryTable({
-  workflowId, reloadKey, workflows,
+  workflowId, evaluationType, reloadKey, workflows,
 }: {
   workflowId: number | null
+  evaluationType: string
   onEvalClick: (ev: AIEvaluationSummary) => void
   reloadKey: number
   workflows: Workflow[]
@@ -650,12 +627,12 @@ function HistoryTable({
   const [loading, setLoading] = useState(false)
   const [evaluations, setEvaluations] = useState<AIEvaluationSummary[]>([])
   const [total, setTotal] = useState(0)
-  const [pageState, setPageState] = useState<{ workflowId: number | null; page: number }>({
+  const [pageState, setPageState] = useState<{ workflowId: number | null; evaluationType: string; page: number }>({
     workflowId,
+    evaluationType,
     page: 1,
   })
   const [pageSize, setPageSize] = useState(20)
-  const [evalTypeFilter, setEvalTypeFilter] = useState<string | undefined>()
   const [dateRangeFilter, setDateRangeFilter] = useState<[Dayjs | null, Dayjs | null] | null>(null)
   const [viewingEv, setViewingEv] = useState<AIEvaluationSummary | null>(null)
   const [viewLoading, setViewLoading] = useState(false)
@@ -665,17 +642,19 @@ function HistoryTable({
   const [drawerKey, setDrawerKey] = useState(0)
   const requestIdRef = useRef(0)
 
-  const page = pageState.workflowId === workflowId ? pageState.page : 1
+  const page = pageState.workflowId === workflowId && pageState.evaluationType === evaluationType
+    ? pageState.page
+    : 1
   const setPage = useCallback((nextPage: number) => {
-    setPageState({ workflowId, page: nextPage })
-  }, [workflowId])
+    setPageState({ workflowId, evaluationType, page: nextPage })
+  }, [workflowId, evaluationType])
 
   const loadData = useCallback(async () => {
     const reqId = ++requestIdRef.current
     setLoading(true)
     try {
       const result = await listEvaluations(workflowId, page, pageSize, {
-        evaluation_type: evalTypeFilter,
+        evaluation_type: evaluationType,
         start_date: dateRangeFilter?.[0]?.format('YYYY-MM-DD'),
         end_date: dateRangeFilter?.[1]?.format('YYYY-MM-DD'),
       })
@@ -691,7 +670,7 @@ function HistoryTable({
         setLoading(false)
       }
     }
-  }, [workflowId, page, pageSize, evalTypeFilter, dateRangeFilter])
+  }, [workflowId, page, pageSize, evaluationType, dateRangeFilter])
 
   useEffect(() => {
     void loadData()
@@ -839,20 +818,9 @@ function HistoryTable({
             </h2>
           </div>
           <div className="ws-section-actions">
-            <Select
-              allowClear
-              placeholder="全部类型"
-              value={evalTypeFilter}
-              onChange={(value) => {
-                setEvalTypeFilter(value)
-                setPage(1)
-              }}
-              style={{ width: 150 }}
-              options={[
-                { value: 'trustworthiness', label: '可信度评估' },
-                { value: 'release_readiness', label: '发布就绪评估' },
-              ]}
-            />
+            <Tag color="blue">
+              {evaluationType === 'release_readiness' ? '发布就绪评估' : '可信度评估'}
+            </Tag>
             <RangePicker
               value={dateRangeFilter}
               onChange={(value) => {
@@ -930,6 +898,8 @@ function HistoryTable({
 interface AIEvaluationTabProps {
   selectedIds: number[] | null
   workflows: Workflow[]
+  selectedWorkflowId?: number | null
+  onWorkflowChange?: (id: number | null) => void
 }
 
 interface PendingEvaluationTask {
@@ -938,33 +908,50 @@ interface PendingEvaluationTask {
   previousEvalId: number | null
   previousGeneratedAt: string | null
   targetEvalId: number | null
+  evaluationType: string
 }
 
-export default function AIEvaluationTab({ selectedIds, workflows }: AIEvaluationTabProps) {
+export default function AIEvaluationTab({
+  selectedIds,
+  workflows,
+  selectedWorkflowId,
+  onWorkflowChange,
+}: AIEvaluationTabProps) {
   const [latest, setLatest] = useState<AIEvaluation | null>(null)
   const [latestLoading, setLatestLoading] = useState(false)
   const [latestError, setLatestError] = useState<string | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
   const [triggerLoading, setTriggerLoading] = useState(false)
   const [pendingTask, setPendingTask] = useState<PendingEvaluationTask | null>(null)
-  const [aiWorkflowId, setAiWorkflowIdState] = useState<number | null>(selectedIds?.[0] ?? null)
+  const [internalWorkflowId, setInternalWorkflowId] = useState<number | null>(selectedIds?.[0] ?? null)
+  const [evalType, setEvalType] = useState('trustworthiness')
   const latestRequestIdRef = useRef(0)
+  const aiWorkflowId = selectedWorkflowId !== undefined
+    ? selectedWorkflowId
+    : internalWorkflowId
 
   const setAiWorkflowId = (id: number | undefined) => {
-    setAiWorkflowIdState(id ?? null)
+    const next = id ?? null
+    if (onWorkflowChange) onWorkflowChange(next)
+    else setInternalWorkflowId(next)
   }
 
   // Sync with external selection when it changes
   useEffect(() => {
-    setAiWorkflowIdState(selectedIds?.[0] ?? null)
-  }, [selectedIds])
+    if (selectedWorkflowId === undefined) {
+      setInternalWorkflowId(selectedIds?.[0] ?? null)
+    }
+  }, [selectedIds, selectedWorkflowId])
 
-  const loadLatest = useCallback(async (targetWorkflowId: number | null = aiWorkflowId) => {
+  const loadLatest = useCallback(async (
+    targetWorkflowId: number | null = aiWorkflowId,
+    targetType: string = evalType,
+  ) => {
     const reqId = ++latestRequestIdRef.current
     setLatestLoading(true)
     setLatestError(null)
     try {
-      const data = await getLatestEvaluation(targetWorkflowId)
+      const data = await getLatestEvaluation(targetWorkflowId, targetType)
       if (latestRequestIdRef.current !== reqId) return null
       setLatest(data ?? null)
       return data ?? null
@@ -978,13 +965,13 @@ export default function AIEvaluationTab({ selectedIds, workflows }: AIEvaluation
         setLatestLoading(false)
       }
     }
-  }, [aiWorkflowId])
+  }, [aiWorkflowId, evalType])
 
   useEffect(() => {
     setLatest(null)
     setLatestError(null)
-    void loadLatest(aiWorkflowId)
-  }, [aiWorkflowId, loadLatest])
+    void loadLatest(aiWorkflowId, evalType)
+  }, [aiWorkflowId, evalType, loadLatest])
 
   // Poll cleanly while an async evaluation is running; pause when tab hidden, stop on completion/unmount.
   useEffect(() => {
@@ -1009,7 +996,7 @@ export default function AIEvaluationTab({ selectedIds, workflows }: AIEvaluation
     const pollOnce = async () => {
       if (cancelled || document.visibilityState === 'hidden') return
       attempts += 1
-      const data = await loadLatest(pendingTask.workflowId)
+      const data = await loadLatest(pendingTask.workflowId, pendingTask.evaluationType)
       if (cancelled) return
 
       const isCompleted = Boolean(
@@ -1057,20 +1044,17 @@ export default function AIEvaluationTab({ selectedIds, workflows }: AIEvaluation
   }, [pendingTask, loadLatest])
 
   const handleTrigger = async (v: TriggerFormValues) => {
-    if (!v.workflow_id) { message.warning('请选择工作流'); return }
+    const workflowId = aiWorkflowId
+    if (!workflowId) { message.warning('请先在上下文区选择工作流'); return }
     const periodStart = v.date_range?.[0]?.toISOString() ?? null
     const periodEnd = v.date_range?.[1]?.toISOString() ?? null
-    const prevEvalId = latest?.workflow_id === v.workflow_id ? latest.id : null
-    const prevGeneratedAt = latest?.workflow_id === v.workflow_id ? latest.generated_at : null
-
-    if (v.workflow_id !== aiWorkflowId) {
-      setAiWorkflowIdState(v.workflow_id)
-    }
+    const prevEvalId = latest?.workflow_id === workflowId ? latest.id : null
+    const prevGeneratedAt = latest?.workflow_id === workflowId ? latest.generated_at : null
 
     setTriggerLoading(true)
     try {
       const result = await triggerEvaluation(
-        v.workflow_id,
+        workflowId,
         v.evaluation_type,
         periodStart,
         periodEnd,
@@ -1084,10 +1068,11 @@ export default function AIEvaluationTab({ selectedIds, workflows }: AIEvaluation
         message.success(`评估已提交 (任务 ${result?.task_id ?? '-'})，正在后台计算并自动刷新结果`)
         setPendingTask({
           taskId: result?.task_id ?? '-',
-          workflowId: v.workflow_id,
+          workflowId,
           previousEvalId: prevEvalId,
           previousGeneratedAt: prevGeneratedAt,
           targetEvalId: typeof result?.evaluation_id === 'number' ? result.evaluation_id : null,
+          evaluationType: v.evaluation_type,
         })
       } else {
         message.success(
@@ -1095,7 +1080,7 @@ export default function AIEvaluationTab({ selectedIds, workflows }: AIEvaluation
         )
         setPendingTask(null)
         setReloadKey((k) => k + 1)
-        await loadLatest(v.workflow_id)
+        await loadLatest(workflowId, v.evaluation_type)
       }
     } catch (err) {
       message.error(responseErrorText(err) || errorText(err) || '触发评估失败')
@@ -1106,6 +1091,45 @@ export default function AIEvaluationTab({ selectedIds, workflows }: AIEvaluation
 
   return (
     <div className="ws-stack">
+      <section className="ws-command-bar tp-context-bar" aria-label="AI 评估上下文">
+        <div className="ws-command-bar__start">
+          <div className="tp-context-field">
+            <Text strong>工作流</Text>
+            <Select
+              value={aiWorkflowId ?? undefined}
+              onChange={(value) => setAiWorkflowId(value)}
+              className="tp-wf-select"
+              placeholder="选择工作流"
+              showSearch
+              popupMatchSelectWidth={false}
+              filterOption={(input, option) =>
+                String(option?.label ?? '').toLowerCase().includes(input.toLowerCase())
+              }
+              options={workflows.map((workflow) => ({
+                value: workflow.id,
+                label: `${workflow.workflow_name}${workflow.workflow_path ? ` · ${workflow.workflow_path}` : ''}`,
+                name: workflow.workflow_name,
+                path: workflow.workflow_path,
+              }))}
+              optionRender={(option) => {
+                const data = option.data as { name?: string; path?: string }
+                return (
+                  <div>
+                    <div>{data.name || option.label}</div>
+                    <div style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
+                      {data.path || ''}
+                    </div>
+                  </div>
+                )
+              }}
+            />
+          </div>
+          <Text type="secondary" className="tp-meta-text">
+            AI 评估基于所选工作流的构建记录，不区分分支
+          </Text>
+        </div>
+      </section>
+
       {/* Trigger Area */}
       <section className="ws-section-card" aria-label="触发评估">
         <div className="ws-section-header">
@@ -1118,10 +1142,9 @@ export default function AIEvaluationTab({ selectedIds, workflows }: AIEvaluation
             onTrigger={(v) => { void handleTrigger(v) }}
             triggerLoading={triggerLoading}
             disabled={triggerLoading || Boolean(pendingTask)}
-            defaultWorkflow={aiWorkflowId}
-            workflows={workflows}
+            evaluationType={evalType}
+            onEvaluationTypeChange={setEvalType}
             defaultRange={[dayjs().subtract(30, 'day'), dayjs()]}
-            onWorkflowChange={setAiWorkflowId}
           />
         </div>
       </section>
@@ -1143,7 +1166,11 @@ export default function AIEvaluationTab({ selectedIds, workflows }: AIEvaluation
           action={
             pendingTask ? (
               <Space size="small">
-                <Button size="small" icon={<ReloadOutlined />} onClick={() => { void loadLatest(pendingTask.workflowId) }}>
+                <Button
+                  size="small"
+                  icon={<ReloadOutlined />}
+                  onClick={() => { void loadLatest(pendingTask.workflowId, pendingTask.evaluationType) }}
+                >
                   立即刷新
                 </Button>
                 <Button size="small" onClick={() => setPendingTask(null)}>
@@ -1180,6 +1207,7 @@ export default function AIEvaluationTab({ selectedIds, workflows }: AIEvaluation
       {/* History Table */}
       <HistoryTable
         workflowId={aiWorkflowId}
+        evaluationType={evalType}
         onEvalClick={() => {}}
         reloadKey={reloadKey}
         workflows={workflows}

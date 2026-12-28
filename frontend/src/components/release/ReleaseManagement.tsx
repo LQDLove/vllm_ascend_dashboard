@@ -1068,7 +1068,14 @@ export default function ReleaseManagement() {
       key: 'ai-evaluation',
       label: <><ExperimentOutlined /> AI 评估</>,
       children: activeTab === 'ai-evaluation'
-        ? <AIEvaluationTab selectedIds={selectedWfIds} workflows={workflows} />
+        ? (
+          <AIEvaluationTab
+            selectedIds={selectedWfIds}
+            workflows={workflows}
+            selectedWorkflowId={selectedWfId}
+            onWorkflowChange={setSelectedWfId}
+          />
+        )
         : null,
     },
     /* 5. 同步管理 — 数据仓库同步入口（含子Tab） */
