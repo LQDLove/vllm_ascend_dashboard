@@ -2269,6 +2269,7 @@ export interface ThirdPartyModuleOverview {
     error_message?: string | null
   } | null
   todo_items?: Array<{
+    key?: string
     type: string
     severity: string
     title: string
@@ -2278,6 +2279,7 @@ export interface ThirdPartyModuleOverview {
     run_id?: number | null
   }>
   todo_counts?: Record<string, number>
+  dismissed_todo_count?: number
   dependency: {
     matrix_total: number
     matrix_status: Record<string, number>
@@ -2311,6 +2313,14 @@ export const getThirdPartyModuleOverview = async (
   const response = await api.get<ThirdPartyModuleOverview>(
     '/release-management/third-party/module-overview',
     { params: { workflow_id: workflowId, branch, days } },
+  )
+  return response.data
+}
+
+export const dismissThirdPartyOverviewTodo = async (key: string, ttlDays = 7) => {
+  const response = await api.post(
+    '/release-management/third-party/module-overview/dismiss-todo',
+    { key, ttl_days: ttlDays },
   )
   return response.data
 }

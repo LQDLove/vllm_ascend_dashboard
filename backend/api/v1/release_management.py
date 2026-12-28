@@ -936,6 +936,25 @@ async def get_third_party_module_overview_endpoint(
     )
 
 
+@router.post("/release-management/third-party/module-overview/dismiss-todo")
+async def dismiss_third_party_overview_todo(
+    db: DbSession,
+    current_user: CurrentUser,
+    data: dict = Body(...),
+):
+    from release_management.third_party_todo_store import dismiss_todo
+
+    try:
+        return await dismiss_todo(
+            db,
+            key=str(data.get("key") or ""),
+            dismissed_by=getattr(current_user, "username", None),
+            ttl_days=int(data.get("ttl_days") or 7),
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
 @router.post("/release-management/third-party/backfill-python-constraints")
 async def backfill_third_party_python_constraints(
     db: DbSession,

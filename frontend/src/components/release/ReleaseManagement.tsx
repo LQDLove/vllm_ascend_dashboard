@@ -216,6 +216,14 @@ export default function ReleaseManagement() {
   const chartPalette = useChartPalette()
   const [workflows, setWorkflows] = useState<Workflow[]>([])
   const [selectedWfId, setSelectedWfId] = useState<number | null>(null)
+  const [selectedBranch, setSelectedBranch] = useState<string | null>(null)
+  const handleBranchChange = useCallback(
+    (branch: string | undefined) => setSelectedBranch(branch ?? null),
+    [],
+  )
+  useEffect(() => {
+    setSelectedBranch(null)
+  }, [selectedWfId])
   const [dateRange, setDateRange] = useState<[dayjs.Dayjs, dayjs.Dayjs] | null>(null)
   const [daysBack, setDaysBack] = useState(30)
   const [syncMode, setSyncMode] = useState<'full' | 'incremental' | 'range'>('incremental')
@@ -789,6 +797,7 @@ export default function ReleaseManagement() {
             workflows={workflows}
             onOpenAiEvaluation={() => setActiveTab('ai-evaluation')}
             onWorkflowChange={(id) => setSelectedWfId(id ?? null)}
+            onBranchChange={handleBranchChange}
           />
         )
         : null,
@@ -1075,6 +1084,7 @@ export default function ReleaseManagement() {
             workflows={workflows}
             selectedWorkflowId={selectedWfId}
             onWorkflowChange={setSelectedWfId}
+            selectedBranch={selectedBranch}
           />
         )
         : null,
@@ -1235,6 +1245,8 @@ export default function ReleaseManagement() {
     loading,
     displayOverview,
     selectedWfId,
+    selectedBranch,
+    handleBranchChange,
     dateRange,
     daysBack,
     statusFilter,

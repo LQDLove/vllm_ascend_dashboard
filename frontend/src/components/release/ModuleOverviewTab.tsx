@@ -4,6 +4,7 @@ import {
   Card,
   Col,
   Empty,
+  Popconfirm,
   Row,
   Select,
   Space,
@@ -22,6 +23,7 @@ import {
   ThunderboltOutlined,
 } from '@ant-design/icons'
 import {
+  dismissThirdPartyOverviewTodo,
   getThirdPartyModuleOverview,
   type ThirdPartyModuleOverview,
 } from '../../services/releaseManagement'
@@ -154,6 +156,17 @@ export default function ModuleOverviewTab({
       return
     }
     onNavigate(item.target)
+  }
+
+  const handleDismissTodo = async (key?: string) => {
+    if (!key) return
+    try {
+      await dismissThirdPartyOverviewTodo(key)
+      message.success('已忽略该待办 7 天')
+      await load()
+    } catch {
+      message.error('忽略待办失败')
+    }
   }
 
   return (
@@ -392,6 +405,11 @@ export default function ModuleOverviewTab({
           <Space>
             <ExclamationCircleOutlined />
             <span>待处理事项（{overview?.todo_items?.length || 0}）</span>
+            {(overview?.dismissed_todo_count ?? 0) > 0 && (
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                已忽略 {overview?.dismissed_todo_count} 项
+              </Text>
+            )}
           </Space>
         }
       >
@@ -400,7 +418,7 @@ export default function ModuleOverviewTab({
         ) : (
           <Table
             size="small"
-            rowKey={(record, index) => `${record.type}-${record.title}-${index}`}
+            rowKey={(record, index) => record.key || `${record.type}-${record.title}-${index}`}
             dataSource={overview?.todo_items || []}
             pagination={{
               pageSize: 10,
@@ -429,11 +447,21 @@ export default function ModuleOverviewTab({
               },
               {
                 title: '操作',
-                width: 110,
+                width: 150,
                 render: (_, record) => (
-                  <Button size="small" type="link" onClick={() => handleTodoAction(record)}>
-                    去处理
-                  </Button>
+                  <Space size={4}>
+                    <Button size="small" type="link" onClick={() => handleTodoAction(record)}>
+                      去处理
+                    </Button>
+                    {record.key && (
+                      <Popconfirm
+                        title="忽略该待办 7 天？"
+                        onConfirm={() => void handleDismissTodo(record.key)}
+                      >
+                        <Button size="small" type="link">忽略</Button>
+                      </Popconfirm>
+                    )}
+                  </Space>
                 ),
               },
             ]}

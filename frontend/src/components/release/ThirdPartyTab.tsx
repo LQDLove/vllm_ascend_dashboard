@@ -850,6 +850,7 @@ interface ThirdPartyTabProps {
   workflows?: Workflow[]
   onOpenAiEvaluation?: () => void
   onWorkflowChange?: (id: number | undefined) => void
+  onBranchChange?: (branch: string | undefined) => void
 }
 
 function CategoryComponentTable({
@@ -1423,6 +1424,7 @@ function ThirdPartyTab({
   workflows: externalWorkflows,
   onOpenAiEvaluation,
   onWorkflowChange,
+  onBranchChange,
 }: ThirdPartyTabProps) {
   const can = usePermissions()
   const canEditBaseline = can('release.baseline')
@@ -1435,6 +1437,9 @@ function ThirdPartyTab({
   const [wfId, setWfId] = useState<number | undefined>()
   const [activeTab, setActiveTab] = useState('overview')
   const [branch, setBranch] = useState<string | undefined>()
+  useEffect(() => {
+    onBranchChange?.(branch)
+  }, [branch, onBranchChange])
   const [sharedBranches, setSharedBranches] = useState<ThirdPartyBranchInfo[]>([])
   const [sharedBranchSource, setSharedBranchSource] = useState('')
   const [runs, setRuns] = useState<ThirdPartyRunItem[]>([])
@@ -5497,7 +5502,6 @@ function ThirdPartyTab({
       <section className="tp-subtabs-panel" aria-label="三方件监控子视图">
         <div className="tp-subtabs-caption">三方件监控 · 子视图</div>
         <Segmented
-          block
           className="tp-subtabs-segmented"
           value={activeTab}
           onChange={(value) => setActiveTab(String(value))}

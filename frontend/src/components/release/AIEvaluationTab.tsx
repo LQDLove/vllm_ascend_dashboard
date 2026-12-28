@@ -902,6 +902,7 @@ interface AIEvaluationTabProps {
   workflows: Workflow[]
   selectedWorkflowId?: number | null
   onWorkflowChange?: (id: number | null) => void
+  selectedBranch?: string | null
 }
 
 interface PendingEvaluationTask {
@@ -918,6 +919,7 @@ export default function AIEvaluationTab({
   workflows,
   selectedWorkflowId,
   onWorkflowChange,
+  selectedBranch,
 }: AIEvaluationTabProps) {
   const [latest, setLatest] = useState<AIEvaluation | null>(null)
   const [latestLoading, setLatestLoading] = useState(false)
@@ -1146,6 +1148,9 @@ export default function AIEvaluationTab({
           <Text type="secondary" className="tp-meta-text">
             AI 评估基于所选工作流的构建记录，不区分分支
           </Text>
+          {selectedBranch && (
+            <Tag color="blue">当前模块分支：{selectedBranch}</Tag>
+          )}
         </div>
       </section>
 
