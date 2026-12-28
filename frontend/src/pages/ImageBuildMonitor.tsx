@@ -782,7 +782,7 @@ const TargetRunsDrawer = memo(function TargetRunsDrawer({
         open={!!imageRun}
         onCancel={() => setImageRun(null)}
         footer={null}
-        width={900}
+        width="min(96vw, 1700px)"
         destroyOnClose
       >
         {publicationQuery.isLoading ? (
@@ -823,7 +823,7 @@ const TargetRunsDrawer = memo(function TargetRunsDrawer({
                 </Button>
               </div>
             )}
-            <ImageReferences images={publicationQuery.data.images} />
+            <ImageReferences images={publicationQuery.data.images} singleLine />
           </>
         )}
       </Modal>
@@ -1786,7 +1786,7 @@ export default function ImageBuildMonitor() {
         title: 'Workflow',
         key: 'workflow',
         render: (_, r) => (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0, maxWidth: 360 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
             <Space size={6} wrap style={{ display: 'flex' }}>
               <span style={{ fontWeight: 600 }}>{r.workflow_name}</span>
               {r.target_kind === 'build' ? (
@@ -1797,20 +1797,12 @@ export default function ImageBuildMonitor() {
                 </Tag>
               )}
             </Space>
-            <Tooltip title={r.workflow_path}>
-              <Text
-                type="secondary"
-                style={{
-                  display: 'block',
-                  fontSize: 12,
-                  whiteSpace: 'nowrap',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                }}
-              >
-                {r.workflow_path}
-              </Text>
-            </Tooltip>
+            <Text
+              type="secondary"
+              style={{ display: 'block', fontSize: 12, whiteSpace: 'nowrap' }}
+            >
+              {r.workflow_path}
+            </Text>
           </div>
         ),
       },

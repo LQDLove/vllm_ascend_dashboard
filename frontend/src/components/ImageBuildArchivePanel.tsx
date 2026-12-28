@@ -13,8 +13,9 @@ import {
   Tag,
   Tooltip,
   Typography,
+  message,
 } from 'antd'
-import { DownOutlined, LinkOutlined, ReloadOutlined, UpOutlined } from '@ant-design/icons'
+import { CopyOutlined, DownOutlined, LinkOutlined, ReloadOutlined, UpOutlined } from '@ant-design/icons'
 
 import {
   getLineage,
@@ -61,7 +62,13 @@ function statusLabel(status: string | null | undefined) {
   return labels[value] || status || '未执行'
 }
 
-function ImageVersionCard({ image }: { image: MonitorPublicationImage }) {
+function ImageVersionCard({
+  image,
+  singleLine = false,
+}: {
+  image: MonitorPublicationImage
+  singleLine?: boolean
+}) {
   const commits = Object.entries(image.commits || {}).filter(([, sha]) => !!sha)
   const sources = image.sources || []
   return (
@@ -108,7 +115,14 @@ function ImageVersionCard({ image }: { image: MonitorPublicationImage }) {
                   <Text
                     code
                     copyable
-                    style={{ flex: 1, minWidth: 0, fontSize: 12.5, overflowWrap: 'anywhere' }}
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      fontSize: 12.5,
+                      ...(singleLine
+                        ? { whiteSpace: 'nowrap', overflowWrap: 'normal' }
+                        : { overflowWrap: 'anywhere' }),
+                    }}
                   >
                     {source.pull_command}
                   </Text>
@@ -136,7 +150,13 @@ function ImageVersionCard({ image }: { image: MonitorPublicationImage }) {
   )
 }
 
-export function ImageReferences({ images }: { images: MonitorPublicationImage[] }) {
+export function ImageReferences({
+  images,
+  singleLine = false,
+}: {
+  images: MonitorPublicationImage[]
+  singleLine?: boolean
+}) {
   const [selectedOs, setSelectedOs] = useState<Record<string, string>>({})
   const groups = useMemo(() => {
     const order: Record<string, number> = { a2: 0, a3: 1, '310p': 2, a5: 3 }
@@ -210,6 +230,7 @@ export function ImageReferences({ images }: { images: MonitorPublicationImage[] 
                     <ImageVersionCard
                       key={`${image.layer}-${image.chip}-${image.os}-${image.tag}`}
                       image={image}
+                      singleLine={singleLine}
                     />
                   ))
                 : null}
@@ -227,6 +248,7 @@ export function ImageReferences({ images }: { images: MonitorPublicationImage[] 
                             <ImageVersionCard
                               key={`${image.layer}-${image.chip}-${image.os}-${image.tag}`}
                               image={image}
+                              singleLine={singleLine}
                             />
                           ))}
                         </Space>
@@ -245,11 +267,45 @@ export function ImageReferences({ images }: { images: MonitorPublicationImage[] 
 
 function smokeRunTooltip(run: LineageSmokeRun) {
   return (
-    <div style={{ fontSize: 12, lineHeight: 1.7 }}>
+    <div style={{ fontSize: 12, lineHeight: 1.7, whiteSpace: 'nowrap' }}>
       <div>{run.workflow_name} · {fmtTime(run.created_at)}</div>
       <div>镜像标签：{run.image_tag || '未绑定'}</div>
       <div>镜像 Digest：{run.image_digest || '-'}</div>
       <div>镜像地址：{run.image_ref || '-'}</div>
+    </div>
+  )
+}
+
+async function copyToClipboard(text: string) {
+  try {
+    await navigator.clipboard.writeText(text)
+    message.success('已复制')
+  } catch {
+    message.error('复制失败，请手动复制')
+  }
+}
+
+function SmokeBindingRow({ label, value }: { label: string; value: string | null | undefined }) {
+  if (!value) return null
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, whiteSpace: 'nowrap' }}>
+      <Text type="secondary" style={{ flexShrink: 0, width: 52, fontSize: 12 }}>{label}</Text>
+      <Tooltip
+        title={value}
+        overlayStyle={{ maxWidth: 'none' }}
+      >
+        <div style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+          <Text code style={{ fontSize: 12, whiteSpace: 'nowrap' }}>{value}</Text>
+        </div>
+      </Tooltip>
+      <Button
+        type="text"
+        size="small"
+        icon={<CopyOutlined />}
+        aria-label={`复制${label}`}
+        onClick={() => copyToClipboard(value)}
+        style={{ flexShrink: 0, padding: 0, width: 20, height: 20 }}
+      />
     </div>
   )
 }
@@ -281,7 +337,14 @@ function SmokeRunTag({ run }: { run: LineageSmokeRun }) {
   ) : (
     tag
   )
-  return <Tooltip title={smokeRunTooltip(run)}>{wrapped}</Tooltip>
+  return (
+    <Tooltip
+      title={smokeRunTooltip(run)}
+      overlayStyle={{ maxWidth: 'none' }}
+    >
+      {wrapped}
+    </Tooltip>
+  )
 }
 
 function SmokePairing({ runs }: { runs: LineageSmokeRun[] }) {
@@ -331,30 +394,9 @@ function SmokePairing({ runs }: { runs: LineageSmokeRun[] }) {
             {run.github_run_id ? `#${run.github_run_id} · ${fmtTime(run.created_at)}` : '未发现定时运行'}
           </div>
           <div style={{ display: 'grid', gap: 4, marginTop: 8 }}>
-            {run.image_tag && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, whiteSpace: 'nowrap' }}>
-                <Text type="secondary" style={{ flexShrink: 0, width: 52, fontSize: 12 }}>镜像标签</Text>
-                <Tooltip title={run.image_tag}>
-                  <Text code ellipsis style={{ flex: 1, minWidth: 0, fontSize: 12 }}>{run.image_tag}</Text>
-                </Tooltip>
-              </div>
-            )}
-            {run.image_digest && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, whiteSpace: 'nowrap' }}>
-                <Text type="secondary" style={{ flexShrink: 0, width: 52, fontSize: 12 }}>Digest</Text>
-                <Tooltip title={run.image_digest}>
-                  <Text code ellipsis style={{ flex: 1, minWidth: 0, fontSize: 12 }}>{run.image_digest}</Text>
-                </Tooltip>
-              </div>
-            )}
-            {run.image_ref && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, whiteSpace: 'nowrap' }}>
-                <Text type="secondary" style={{ flexShrink: 0, width: 52, fontSize: 12 }}>镜像地址</Text>
-                <Tooltip title={run.image_ref}>
-                  <Text code ellipsis style={{ flex: 1, minWidth: 0, fontSize: 12 }}>{run.image_ref}</Text>
-                </Tooltip>
-              </div>
-            )}
+            <SmokeBindingRow label="镜像标签" value={run.image_tag} />
+            <SmokeBindingRow label="Digest" value={run.image_digest} />
+            <SmokeBindingRow label="镜像地址" value={run.image_ref} />
           </div>
         </div>
       ))}
