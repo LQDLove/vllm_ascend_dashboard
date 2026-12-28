@@ -72,34 +72,34 @@ function ImageVersionCard({
     <Card
       size="small"
       style={{ border: '1px solid var(--border-subtle)', background: 'var(--surface-subtle)' }}
-      styles={{ body: { padding: '12px 14px' } }}
+      styles={{ body: { padding: '14px 16px' } }}
     >
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
         <Space wrap size={6}>
           <Tag color={image.layer.toLowerCase() === 'nightly' ? 'blue' : 'default'}>{image.layer}</Tag>
           {image.presmoke_published === true && <Tag color="orange">--publish 已推送</Tag>}
           {image.presmoke_published === false && <Tag>仅预冒烟隔离仓</Tag>}
-          <Text strong style={{ fontSize: 13 }}>{image.chip} · {image.os}</Text>
+          <Text strong style={{ fontSize: 14.5 }}>{image.chip} · {image.os}</Text>
         </Space>
         {image.stable_tag && (
-          <Text type="secondary" style={{ fontSize: 12.5 }}>
-            稳定标签 <Text code copyable style={{ fontSize: 12 }}>{image.stable_tag}</Text>
+          <Text type="secondary" style={{ fontSize: 13.5 }}>
+            稳定标签 <Text code copyable style={{ fontSize: 13 }}>{image.stable_tag}</Text>
           </Text>
         )}
       </div>
-      <div style={{ display: 'grid', gap: 8, fontSize: 13, lineHeight: 1.7 }}>
+      <div style={{ display: 'grid', gap: 10, fontSize: 14, lineHeight: 1.8 }}>
         <div>
-          <Text type="secondary" style={{ display: 'inline-block', width: 72 }}>构建标签</Text>
+          <Text type="secondary" style={{ display: 'inline-block', width: 80, fontSize: 13.5 }}>构建标签</Text>
           <Text code copyable>{image.tag}</Text>
         </div>
         <div>
-          <Text type="secondary" style={{ display: 'inline-block', width: 72 }}>Digest</Text>
+          <Text type="secondary" style={{ display: 'inline-block', width: 80, fontSize: 13.5 }}>Digest</Text>
           <Text code copyable>{image.digest}</Text>
         </div>
         {sources.length > 0 ? (
           <div>
-            <Text type="secondary" style={{ display: 'block', marginBottom: 6 }}>Docker 拉取命令</Text>
-            <div style={{ display: 'grid', gap: 7 }}>
+            <Text type="secondary" style={{ display: 'block', marginBottom: 8, fontSize: 13.5 }}>Docker 拉取命令</Text>
+            <div style={{ display: 'grid', gap: 9 }}>
               {sources.map((source) => (
                 <div
                   key={`${source.key}-${source.address}`}
@@ -107,7 +107,7 @@ function ImageVersionCard({
                 >
                   <Tag
                     color={source.visibility === 'internal' ? 'purple' : 'blue'}
-                    style={{ flexShrink: 0, marginInlineEnd: 0, minWidth: 104, textAlign: 'center' }}
+                    style={{ flexShrink: 0, marginInlineEnd: 0, minWidth: 112, textAlign: 'center' }}
                   >
                     {source.label}
                   </Tag>
@@ -117,7 +117,7 @@ function ImageVersionCard({
                     style={{
                       flex: 1,
                       minWidth: 0,
-                      fontSize: 12.5,
+                      fontSize: 13.5,
                       ...(singleLine
                         ? { whiteSpace: 'nowrap', overflowWrap: 'normal' }
                         : { overflowWrap: 'anywhere' }),
@@ -134,7 +134,7 @@ function ImageVersionCard({
         )}
         {commits.length > 0 && (
           <div>
-            <Text type="secondary" style={{ display: 'inline-block', width: 72 }}>源码提交</Text>
+            <Text type="secondary" style={{ display: 'inline-block', width: 80, fontSize: 13.5 }}>源码提交</Text>
             <Space wrap size={6}>
               {commits.map(([arch, sha]) => (
                 <Tag key={arch} style={{ fontVariantNumeric: 'tabular-nums' }}>
@@ -185,7 +185,16 @@ export function ImageReferences({
     return <Text type="secondary">未获取到镜像发布信息</Text>
   }
   return (
-    <Space direction="vertical" size={14} style={{ width: '100%' }}>
+    <div
+      style={{
+        display: 'grid',
+        gap: 14,
+        alignItems: 'start',
+        gridTemplateColumns: singleLine
+          ? '1fr'
+          : 'repeat(auto-fit, minmax(min(100%, 820px), 1fr))',
+      }}
+    >
       {groups.map(({ chip, byOs, osList }) => {
         const activeOs = (
           selectedOs[chip] && osList.includes(selectedOs[chip])
@@ -203,8 +212,8 @@ export function ImageReferences({
             styles={{ body: { padding: 14 }, header: { paddingInline: 14 } }}
             title={
               <Space size={8}>
-                <Text strong style={{ fontSize: 14 }}>{chip}</Text>
-                <Tag color="blue">{osImages.length} 个镜像</Tag>
+                <Text strong style={{ fontSize: 16 }}>{chip}</Text>
+                <Tag color="blue" style={{ fontSize: 12.5 }}>{osImages.length} 个镜像</Tag>
               </Space>
             }
             extra={
@@ -260,7 +269,7 @@ export function ImageReferences({
           </Card>
         )
       })}
-    </Space>
+    </div>
   )
 }
 

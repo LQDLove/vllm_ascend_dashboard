@@ -8,6 +8,7 @@ const ROUTE_LOADERS: ReadonlyArray<readonly [string, Loader]> = [
   ['/runners', () => import('../pages/RunnerMonitoring')],
   ['/workflow-actions', () => import('../pages/WorkflowActions')],
   ['/image-build-monitor', () => import('../pages/ImageBuildMonitor')],
+  ['/image-build-overview', () => import('../pages/ImageBuildOverview')],
   ['/image-build', () => import('../pages/ImageBuild')],
   ['/daily-pipeline/overview', () => import('../pages/daily-pipeline/overview')],
   ['/daily-pipeline/configuration', () => import('../pages/daily-pipeline/configuration')],

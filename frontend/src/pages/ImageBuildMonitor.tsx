@@ -25,7 +25,6 @@ import {
   Statistic,
   Switch,
   Table,
-  Tabs,
   Tag,
   TimePicker,
   Tooltip,
@@ -83,7 +82,7 @@ import {
   type TargetPayload,
   type TargetRun,
 } from '../services/imageBuildMonitor'
-import ImageBuildArchivePanel, { ImageReferences } from '../components/ImageBuildArchivePanel'
+import { ImageReferences } from '../components/ImageBuildArchivePanel'
 
 const { Text } = Typography
 
@@ -1467,7 +1466,6 @@ export default function ImageBuildMonitor() {
   const [alertType, setAlertType] = useState<string | undefined>()
   const [alertPage, setAlertPage] = useState(1)
   const [alertPageSize, setAlertPageSize] = useState(5)
-  const [activeTab, setActiveTab] = useState('overview')
   const [expandedTargetIds, setExpandedTargetIds] = useState<Array<string | number | bigint>>([])
   const [alertDateRange, setAlertDateRange] = useState<
     [dayjs.Dayjs | null, dayjs.Dayjs | null] | null
@@ -2141,20 +2139,6 @@ export default function ImageBuildMonitor() {
         </Space>
       </div>
 
-      <Tabs
-        activeKey={activeTab}
-        onChange={setActiveTab}
-        items={[
-          {
-            key: 'overview',
-            label: '总览',
-            children: <ImageBuildArchivePanel days={days} mode="overview" />,
-          },
-          {
-            key: 'monitor',
-            label: '监控',
-            children: (
-              <>
       {overviewQuery.isError && (
         <Alert type="error" showIcon style={{ marginBottom: 16 }} message="监控概览加载失败"
           action={<Button size="small" onClick={() => overviewQuery.refetch()}>重试</Button>} />
@@ -2397,16 +2381,6 @@ export default function ImageBuildMonitor() {
           />
         </div>
       </Card>
-              </>
-            ),
-          },
-          {
-            key: 'archives',
-            label: '镜像归档',
-            children: <ImageBuildArchivePanel days={days} mode="archives" />,
-          },
-        ]}
-      />
 
       <Modal
         title={

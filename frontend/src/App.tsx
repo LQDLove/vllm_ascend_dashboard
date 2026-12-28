@@ -75,6 +75,7 @@ const BuildRunDetail = lazy(() => import('./pages/BuildRunDetail'))
 const ImageBuild = lazy(() => import('./pages/ImageBuild'))
 const ImageBuildCollectionDetail = lazy(() => import('./pages/ImageBuildCollection').then((m) => ({ default: m.ImageBuildCollectionDetail })))
 const ImageBuildMonitor = lazy(() => import('./pages/ImageBuildMonitor'))
+const ImageBuildOverview = lazy(() => import('./pages/ImageBuildOverview'))
 const UpstreamTest = lazy(() => import('./pages/UpstreamTest'))
 const IssueBoard = lazy(() => import('./pages/IssueBoard'))
 const UpstreamVersionDetail = lazy(() => import('./pages/upstream-test/VersionDetail'))
@@ -406,6 +407,7 @@ function App() {
                   <Route path="image-build" element={<ImageBuild />} />
                   <Route path="image-build/collection/runs/:runId" element={<ImageBuildCollectionDetail />} />
                   <Route path="image-build-monitor" element={<ImageBuildMonitor />} />
+                  <Route path="image-build-overview" element={<ImageBuildOverview />} />
                   <Route path="daily-pipeline">
                     <Route index element={<Navigate to="overview" replace />} />
                     <Route path="overview" element={<DailyPipelineOverview />} />
