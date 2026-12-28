@@ -15,13 +15,21 @@ describe('workspace authorization', () => {
       expect(communityPageFor(path, permissionCheck([page.permission, menu[path as keyof typeof menu]]))).toBeUndefined()
     }
   })
-  it('matches the production catalog exactly and grants one leaf at a time', () => {
+  it('grants exactly the catalog pages for each permission, including both monitor views', () => {
     const entries = flattenNavigationCommands(getNavigation(() => true))
-    expect(entries.filter(entry => entry.path !== '/logs').map(entry => entry.path)).toEqual(Object.keys(menu))
+    expect(menu['/image-build-overview']).toBe('image.monitor.read')
+    expect(menu['/image-build-monitor']).toBe('image.monitor.read')
+    expect(menu['/image-build']).toBe('image.build.read')
+    const views = (path: string) => path === '/image-build-monitor'
+      ? ['/image-build-overview', '/image-build-monitor']
+      : [path]
+    const primary = Object.keys(menu).filter(path => path !== '/image-build-overview')
+    expect(entries.filter(entry => entry.path !== '/logs').map(entry => entry.path)).toEqual(primary.flatMap(views))
     for (const [path, code] of Object.entries(menu)) {
       const can = permissionCheck([code])
-      expect(flattenNavigationCommands(getNavigation(can)).map(entry => entry.path)).toEqual([path])
-      expect(firstAllowedPage(can)).toBe(path)
+      const landing = code === 'image.monitor.read' ? '/image-build-monitor' : path
+      expect(flattenNavigationCommands(getNavigation(can)).map(entry => entry.path)).toEqual(views(landing))
+      expect(firstAllowedPage(can)).toBe(landing)
       expect(canVisit(path, can)).toBe(true)
       expect(canVisit(path, permissionCheck([]))).toBe(false)
     }
@@ -69,7 +77,6 @@ describe('workspace authorization', () => {
     ['/upstream-test/ci', 'upstream'],
     ['/upstream-test/issues', 'upstream'],
     ['/upstream-test/landscape', 'upstream'],
-    ['/upstream-test/feature-review', 'upstream'],
     ['/models/8', 'model'],
     ['/user-stats', 'usage'],
     ['/admin/smtp-config', 'notify'],
@@ -81,8 +88,17 @@ describe('workspace authorization', () => {
   })
 
   it.each([
-    ['/ci/config/rules/new', 'ci.config'],
-    ['/ci/config/rules/12/edit', 'ci.config'],
+    ['/ci/config/rules/new', ['ci.config.read', 'ci.config.edit', 'ci.config.watch']],
+    ['/ci/config/rules/12/edit', ['ci.config.read', 'ci.config.edit', 'ci.config.watch']],
+    ['/upstream-test/feature-review', ['upstream.read', 'upstream.review']],
+  ] as const)('protects action route %s even when entered directly', (path, grants) => {
+    expect(canVisit(path, permissionCheck(grants))).toBe(true)
+    for (const code of grants) {
+      expect(canVisit(path, permissionCheck(grants.filter(item => item !== code)))).toBe(false)
+    }
+  })
+
+  it.each([
     ['/workflow-actions/commands/new', 'actions.command'],
     ['/workflow-actions/commands/3/edit', 'actions.command'],
     ['/daily-pipeline/cases/new', 'daily.case'],

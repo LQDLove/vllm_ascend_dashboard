@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 os.environ.setdefault("JWT_SECRET", "community-projection-unit-test-only-not-production")
 
+from api.v1 import community_overview
 from api.v1 import community_project as views
 from infrastructure.core.config import settings
 from infrastructure.persistence.models import PullRequest
@@ -41,6 +42,19 @@ def _pr(number, **fields):
         "state": "merged", "created_at": now, "updated_at": now, "merged_at": now,
     }
     return PullRequest(**(values | fields))
+
+
+async def test_overview_counts_only_recent_public_pr_states(project_db):
+    session, db = project_db
+    instant = datetime.now(UTC)
+    session.add_all([
+        _pr(n, updated_at=instant, state="open" if n <= 3 else "merged")
+        for n in range(1, 202)
+    ])
+    session.add_all([_pr(202, owner="private", state="open"), _pr(203, repo="other", state="open")])
+    counts = await community_overview.overview_pull_requests(db, None)
+    assert counts == {"total": 200, "open_count": 2}
+    assert list(db.execute.call_args.args[0].selected_columns.keys()) == ["state"]
 
 
 async def test_only_public_repo_columns_and_public_authors(project_db):

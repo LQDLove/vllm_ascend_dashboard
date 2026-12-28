@@ -5,6 +5,7 @@ import { DownloadOutlined, ReloadOutlined, ThunderboltOutlined } from '@ant-desi
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { LoadingState, RefreshProgress } from '../../components/LoadingFeedback'
+import { usePermissions } from '../../hooks/usePermissions'
 import {
   getRunnerCrdSample,
   getRunnerDataQuality,
@@ -17,13 +18,10 @@ import { formatDuration, formatTime, HealthTag, TimeText } from './shared'
 const { Text } = Typography
 const tabularCell = () => ({ style: { fontVariantNumeric: 'tabular-nums' } })
 
-export default function CollectionTab({
-  active,
-  canRefresh,
-}: {
-  active: boolean
-  canRefresh: boolean
-}) {
+export default function CollectionTab({ active }: { active: boolean }) {
+  const can = usePermissions()
+  const canRefresh = can('runner.capture')
+  const canDownload = can('runner.sample')
   const palette = useChartPalette()
   const queryClient = useQueryClient()
   const [refreshing, setRefreshing] = useState(false)
@@ -35,6 +33,7 @@ export default function CollectionTab({
   })
 
   const handleRefresh = async () => {
+    if (!canRefresh) return
     setRefreshing(true)
     try {
       const result = await refreshRunnerCollection()
@@ -53,6 +52,7 @@ export default function CollectionTab({
   }
 
   const handleDownload = async () => {
+    if (!canDownload) return
     setDownloading(true)
     try {
       const payload = await getRunnerCrdSample()
@@ -129,7 +129,7 @@ export default function CollectionTab({
           : error.includes('（403）')
             ? '检查权限 / 命名空间'
             : '查看集群配置'
-        if (!canRefresh) return <Text type="secondary">需管理员处理</Text>
+        if (!can('config.resource.read')) return <Text type="secondary">需管理员处理</Text>
         return <Link to="/admin/resource-dashboard-config">{label}</Link>
       },
     },
@@ -156,20 +156,19 @@ export default function CollectionTab({
         message="采集机制"
         description="系统并发读取各集群的 EphemeralRunner、AutoscalingRunnerSet 与 Runner Pod，并做单飞缓存和失败退避。集群超时时自动回退到最近一次成功快照，页面不会因为单个集群慢而清空全部 Runner。"
         action={
-          <Space>
-            <Tooltip title={canRefresh ? '强制重新采集全部已启用集群' : '仅管理员可以触发强制采集'}>
-              <Button
-                icon={<ThunderboltOutlined />}
-                loading={refreshing}
-                disabled={!canRefresh}
-                onClick={handleRefresh}
-              >
-                立即采集
+          <Space wrap>
+            {canRefresh && (
+              <Tooltip title="强制重新采集全部已启用集群">
+                <Button icon={<ThunderboltOutlined />} loading={refreshing} onClick={handleRefresh}>
+                  立即采集
+                </Button>
+              </Tooltip>
+            )}
+            {canDownload && (
+              <Button icon={<DownloadOutlined />} loading={downloading} onClick={handleDownload}>
+                导出诊断样例
               </Button>
-            </Tooltip>
-            <Button icon={<DownloadOutlined />} loading={downloading} onClick={handleDownload}>
-              导出诊断样例
-            </Button>
+            )}
             <Button icon={<ReloadOutlined />} loading={isFetching} onClick={() => refetch()}>
               刷新
             </Button>

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Alert, Button, Card, Checkbox, Collapse, Empty, Modal, Segmented, Space, Table, Tag, Typography, message } from 'antd'
 import { LoadingState } from './LoadingFeedback'
+import { usePermissions } from '../hooks/usePermissions'
 import { CopyOutlined, GithubOutlined, RobotOutlined } from '@ant-design/icons'
 import api from '../services/api'
 import { createJobLogRootCause, getJobComparison, getJobLogRootCause, getJobPerformanceTrends, refreshRunVersionSnapshot } from '../services/ci'
@@ -338,6 +339,10 @@ function PerformanceAccuracyView({ timeline, loading }: { timeline: CIJob[]; loa
 }
 
 export function JobHistoryWorkspace({ job, workflowName }: { job: CIJob; workflowName?: string }) {
+  const can = usePermissions()
+  const canRefresh = can('ci.workflow.refresh')
+  const canReadLogs = can('ci.workflow.log')
+  const canAnalyzeLogs = canReadLogs && can('ci.workflow.analyze_log')
   const [startJobId, setStartJobId] = useState<number | null>(null)
   const [endJobId, setEndJobId] = useState<number | null>(null)
   const [summaryJobId, setSummaryJobId] = useState<number | null>(null)
@@ -348,7 +353,7 @@ export function JobHistoryWorkspace({ job, workflowName }: { job: CIJob; workflo
   const storedSummary = useQuery({
     queryKey: ['job-log-root-cause', summaryJobId],
     queryFn: () => getJobLogRootCause(summaryJobId!),
-    enabled: Boolean(summaryJobId),
+    enabled: canReadLogs && Boolean(summaryJobId),
   })
   const createSummary = useMutation({
     mutationFn: () => createJobLogRootCause(
@@ -371,6 +376,7 @@ export function JobHistoryWorkspace({ job, workflowName }: { job: CIJob; workflo
   })
 
   useEffect(() => {
+    if (!canRefresh) return
     const runIds = [...new Set(
       data
         .filter(record => !record.vllm_ascend_commit && !attemptedVersionRuns.current.has(record.run_id))
@@ -397,7 +403,7 @@ export function JobHistoryWorkspace({ job, workflowName }: { job: CIJob; workflo
       }
     })()
     return () => { cancelled = true }
-  }, [data, job.job_name, job.workflow_name, queryClient])
+  }, [canRefresh, data, job.job_name, job.workflow_name, queryClient])
 
   const start = data.find(item => item.job_id === startJobId)
   const end = data.find(item => item.job_id === endJobId)
@@ -431,11 +437,12 @@ export function JobHistoryWorkspace({ job, workflowName }: { job: CIJob; workflo
       })
     : []
   const intervalLogSummaries = useQuery({
-    queryKey: ['interval-log-summaries', startJobId, endJobId, intervalRecords.map(item => item.job_id)],
-    queryFn: async () => {
+    queryKey: ['interval-log-summaries', startJobId, endJobId, canReadLogs ? intervalRecords.map(item => item.job_id) : []],
+    queryFn: async ({ signal }) => {
       const summaries = []
       // Fetch sequentially to avoid a burst of GitHub log-download requests.
       for (const record of intervalRecords) {
+        if (signal.aborted) break
         if (record.conclusion === 'success') {
           summaries.push({ record, summary: '运行成功，未发现失败日志。', source: 'status' })
           continue
@@ -457,7 +464,7 @@ export function JobHistoryWorkspace({ job, workflowName }: { job: CIJob; workflo
       }
       return summaries
     },
-    enabled: canCompare && intervalRecords.length > 0,
+    enabled: canReadLogs && canCompare && intervalRecords.length > 0,
   })
 
   const copyComparisonEvidence = async () => {
@@ -491,9 +498,7 @@ export function JobHistoryWorkspace({ job, workflowName }: { job: CIJob; workflo
       ...(prLines.length ? prLines : ['- 区间内无有效 PR']),
       evidence.pr_changes.compare_url ? `- GitHub commit 对比：${evidence.pr_changes.compare_url}` : '',
       ...(revertLines.length ? ['', '【回退关系】', ...revertLines] : []),
-      '',
-      '【区间日志汇总】',
-      ...(logLines.length ? logLines : ['- 尚无日志汇总']),
+      ...(canReadLogs ? ['', '【区间日志汇总】', ...(logLines.length ? logLines : ['- 尚无日志汇总'])] : []),
     ].join('\n')
     try {
       await navigator.clipboard.writeText(text)
@@ -596,7 +601,7 @@ export function JobHistoryWorkspace({ job, workflowName }: { job: CIJob; workflo
                   selectedAsEnd={selectedAsEnd}
                   onStart={() => { setStartJobId(record.job_id); if (endJobId === record.job_id) setEndJobId(null) }}
                   onEnd={() => { setEndJobId(record.job_id); if (startJobId === record.job_id) setStartJobId(null) }}
-                  onOpenSummary={setSummaryJobId}
+                  onOpenSummary={canReadLogs ? setSummaryJobId : undefined}
                 />
               )
             })}
@@ -680,7 +685,7 @@ export function JobHistoryWorkspace({ job, workflowName }: { job: CIJob; workflo
                 />
               )}
             </> },
-            {
+            ...(canReadLogs ? [{
               key: 'logs',
               label: `区间日志汇总（${intervalRecords.length} 个节点）`,
               children: intervalLogSummaries.isLoading
@@ -697,12 +702,12 @@ export function JobHistoryWorkspace({ job, workflowName }: { job: CIJob; workflo
                       </div>
                     ))}
                   </Space>,
-            },
+            }] : []),
           ]} />
         </div>
       )}
       <Modal
-        open={Boolean(summaryJobId)}
+        open={canReadLogs && Boolean(summaryJobId)}
         onCancel={() => setSummaryJobId(null)}
         title="日志根因摘要"
         width={760}
@@ -715,7 +720,7 @@ export function JobHistoryWorkspace({ job, workflowName }: { job: CIJob; workflo
               showIcon
               message="根因摘要"
               description={storedSummary.data.summary}
-              action={(
+              action={canAnalyzeLogs && (
                 <Button
                   type="primary"
                   icon={<RobotOutlined />}
@@ -736,8 +741,8 @@ export function JobHistoryWorkspace({ job, workflowName }: { job: CIJob; workflo
             type={storedSummary.data?.status === 'failed' ? 'error' : 'info'}
             showIcon
             message={storedSummary.data?.status === 'failed' ? '上次生成失败' : '尚未生成根因摘要'}
-            description={storedSummary.data?.error_message || '点击后只下载日志并调用一次模型生成根因摘要，不执行故障修复、代码分析或多 Agent 流程。结果将按 Job 永久保存。'}
-            action={<Button type="primary" icon={<RobotOutlined />} loading={createSummary.isPending} onClick={() => createSummary.mutate()}>{storedSummary.data?.status === 'failed' ? '重试' : '生成摘要'}</Button>}
+            description={storedSummary.data?.error_message || (canAnalyzeLogs ? '点击后只下载日志并调用一次模型生成根因摘要，不执行故障修复、代码分析或多 Agent 流程。结果将按 Job 永久保存。' : undefined)}
+            action={canAnalyzeLogs && <Button type="primary" icon={<RobotOutlined />} loading={createSummary.isPending} onClick={() => createSummary.mutate()}>{storedSummary.data?.status === 'failed' ? '重试' : '生成摘要'}</Button>}
           />
         )}
       </Modal>

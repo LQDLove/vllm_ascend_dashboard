@@ -23,6 +23,7 @@ import {
   SafetyOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons'
+import { usePermissions } from '../../hooks/usePermissions'
 import {
   dismissThirdPartyOverviewTodo,
   getThirdPartyModuleOverview,
@@ -74,6 +75,7 @@ export default function ModuleOverviewTab({
   onOpenAiEvaluation,
   onOpenRun,
 }: ModuleOverviewTabProps) {
+  const canMaintain = usePermissions()('release.maintain')
   const [loading, setLoading] = useState(false)
   const [overview, setOverview] = useState<ThirdPartyModuleOverview | null>(null)
   const [days, setDays] = useState(30)
@@ -164,7 +166,7 @@ export default function ModuleOverviewTab({
   const handleDismissTodo = async (
     item?: NonNullable<ThirdPartyModuleOverview['todo_items']>[number],
   ) => {
-    if (!item?.key) return
+    if (!canMaintain || !item?.key) return
     try {
       await dismissThirdPartyOverviewTodo(item.key, 7, item)
       message.success('已忽略该待办 7 天')
@@ -175,6 +177,7 @@ export default function ModuleOverviewTab({
   }
 
   const handleRestoreTodo = async (key: string) => {
+    if (!canMaintain) return
     try {
       await restoreThirdPartyOverviewTodo(key)
       message.success('已恢复该待办')
@@ -473,7 +476,7 @@ export default function ModuleOverviewTab({
                     <Button size="small" type="link" onClick={() => handleTodoAction(record)}>
                       去处理
                     </Button>
-                    {record.key && (
+                    {canMaintain && record.key && (
                       <Popconfirm
                         title="忽略该待办 7 天？"
                         onConfirm={() => void handleDismissTodo(record)}
@@ -550,6 +553,7 @@ export default function ModuleOverviewTab({
             {
               title: '操作',
               width: 80,
+              hidden: !canMaintain,
               render: (_, record) => (
                 <Button
                   size="small"

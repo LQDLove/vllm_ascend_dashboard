@@ -14,7 +14,6 @@ import {
 import type { ColumnsType } from 'antd/es/table'
 import { ReloadOutlined, SearchOutlined } from '@ant-design/icons'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { Link } from 'react-router-dom'
 import { LoadingState, RefreshProgress } from '../../components/LoadingFeedback'
 import {
   listRunnerInstances,
@@ -25,6 +24,7 @@ import {
 import RunnerDetailDrawer from './RunnerDetailDrawer'
 import {
   ClusterLink,
+  JobDetailLink,
   CollectionNotice,
   formatDuration,
   RunnerLink,
@@ -87,7 +87,7 @@ const JobCell = ({ job }: { job: RunnerCurrentJob }) => (
         已运行 {formatDuration(runningSeconds(job.started_at))}
       </Text>
       {job.job_url && <a href={job.job_url} target="_blank" rel="noreferrer">GitHub Job</a>}
-      {job.job_id && <Link to={`/ci/jobs/${job.job_id}`}>看板</Link>}
+      {job.job_id && <JobDetailLink to={`/ci/jobs/${job.job_id}`}>看板</JobDetailLink>}
     </Space>
   </Space>
 )

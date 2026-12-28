@@ -18,7 +18,8 @@ import {
   type TableColumnsType,
 } from 'antd'
 import { ArrowLeftOutlined, ExperimentOutlined, ThunderboltOutlined } from '@ant-design/icons'
-import { useNavigate } from 'react-router-dom'
+import { Navigate, useNavigate } from 'react-router-dom'
+import { usePermissions } from '../../hooks/usePermissions'
 
 import {
   getHotFeatures,
@@ -59,6 +60,11 @@ function statusTag(status?: string | null) {
  * 再结合这些用例在 vllm-ascend 上的执行情况与关联 issue 总结问题。
  */
 export default function UpstreamFeatureReview() {
+  const canReview = usePermissions()('upstream.review')
+  return canReview ? <FeatureReviewPanel /> : <Navigate to="/upstream-test/landscape" replace />
+}
+
+function FeatureReviewPanel() {
   const navigate = useNavigate()
   const [feature, setFeature] = useState('')
 

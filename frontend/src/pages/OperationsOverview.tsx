@@ -1,4 +1,4 @@
-import { useQueries, useQuery, type UseQueryResult } from '@tanstack/react-query'
+import { useQuery, type UseQueryResult } from '@tanstack/react-query'
 import { Button, Empty, Tag } from 'antd'
 import {
   AlertOutlined, AppstoreOutlined, ArrowRightOutlined, CheckCircleOutlined,
@@ -20,8 +20,7 @@ import { getSystemStatus } from '../services/systemConfig'
 import { formatDuration, renderConclusionTag, renderStatusTag } from '../utils/ciRenderers'
 import { preloadRoute } from '../utils/routePreload'
 import { formatTimezone } from '../utils/timezone'
-import { canVisit, communityPageFor } from '../utils/routeAccess'
-import { summaryQuery, type SummaryRow } from './community/data'
+import { canVisit, type Can } from '../utils/routeAccess'
 import './OperationsOverview.css'
 
 const blocked = new Set(['failure', 'timed_out', 'startup_failure', 'action_required'])
@@ -172,11 +171,10 @@ function ModelCard({ model, details }: { model: ModelLatestResult; details: bool
   )
 }
 
-function useActivity(project: 'ascend' | 'vllm', date: string, full: boolean, metrics: boolean) {
+function useActivity(project: 'ascend' | 'vllm', date: string, full: boolean) {
   return useQuery<OverviewActivity>({
     queryKey: full ? ['daily-data', project, date] : ['overview', 'activity', project, date],
     queryFn: () => full ? getDailyData(project, date) : overview.activity(project),
-    enabled: full || metrics,
   })
 }
 
@@ -216,75 +214,48 @@ function ActivityCard({ project, title, query, details }: {
   )
 }
 
-const communityMetrics = [
-  { path: '/ci/workflow-status', title: 'CI 运行成功', sample: '最近运行', field: 'conclusion', match: 'success' },
-  { path: '/pr-pipeline', title: '开放的 PR', sample: '最近更新', field: 'state', match: 'open' },
-  { path: '/models', title: '模型验证成功', sample: '启用模型', field: 'status', match: 'success' },
-]
-
-function CommunityMetric({ metric, query }: {
-  metric: typeof communityMetrics[number]
-  query: UseQueryResult<SummaryRow[]>
-}) {
-  const rows = query.data ?? []
-  const count = rows.filter(row => row[metric.field] === metric.match).length
-  const note = query.isError ? (query.data ? '刷新失败，显示上次结果' : '加载失败，请刷新') :
-    query.isLoading ? '正在加载' : rows.length ? `${metric.sample} · 共 ${rows.length} 条` : '暂无数据'
-  const measured = rows.some(row => row[metric.field] != null)
-  return <Metric title={metric.title} value={measured ? count : '—'} note={note} to={metric.path} />
-}
-
 export default function OperationsOverview() {
   const can = usePermissions()
-  const metrics = can('home.read') && can('home.metrics')
+  // Never mount queries or render cached data after losing the page grant.
+  if (!can('home.read')) return <Empty description="当前账号暂无可展示的看板数据" />
+  return <OverviewContent can={can} />
+}
+
+function OverviewContent({ can }: { can: Can }) {
   const fullCI = can('ci.workflow.read')
   const fullModels = can('model.read')
   const fullProjects = can('project.read')
   const fullStatus = can('system.status')
-  const canSeeCI = fullCI || metrics
-  const canSeeModels = fullModels || metrics
-  const canSeeProjects = fullProjects || metrics
-  const canSeeStatus = fullStatus || metrics
   const ciPath = canVisit('/ci/workflow-status', can) ? '/ci/workflow-status' : undefined
   const modelPath = canVisit('/models', can) ? '/models' : undefined
   // 独立缓存键：撤销模块权限后不复用原始项目动态和系统状态。
   const ci = useQuery({
     queryKey: fullCI ? ['workflow-latest-results'] : ['overview', 'workflows'],
-    queryFn: fullCI ? getWorkflowLatestResults : overview.workflows, enabled: canSeeCI,
+    queryFn: fullCI ? getWorkflowLatestResults : overview.workflows,
   })
   const models = useQuery({
     queryKey: fullModels ? ['models-latest-results'] : ['overview', 'models'],
-    queryFn: fullModels ? getModelLatestResults : overview.models, enabled: canSeeModels,
+    queryFn: fullModels ? getModelLatestResults : overview.models,
   })
   const system = useQuery<OverviewStatus>({
     queryKey: fullStatus ? ['system-status'] : ['overview', 'status'],
-    queryFn: fullStatus ? getSystemStatus : overview.status, retry: false, enabled: canSeeStatus,
+    queryFn: fullStatus ? getSystemStatus : overview.status, retry: false,
+  })
+  const pulls = useQuery({
+    queryKey: ['overview', 'pull-requests'],
+    queryFn: overview.pullRequests,
+    staleTime: 60_000,
+    retry: false,
   })
   const yesterday = formatTimezone(dayjs().subtract(1, 'day'), 'YYYY-MM-DD')
-  const ascend = useActivity('ascend', yesterday, fullProjects, metrics)
-  const vllm = useActivity('vllm', yesterday, fullProjects, metrics)
+  const ascend = useActivity('ascend', yesterday, fullProjects)
+  const vllm = useActivity('vllm', yesterday, fullProjects)
   const activityDate = ascend.data?.date ?? vllm.data?.date ?? yesterday
-  const summaries = communityMetrics.flatMap(metric => {
-    if (metrics && metric.path !== '/pr-pipeline') return []
-    const page = communityPageFor(metric.path, can)
-    return page ? [{ metric, source: page.source }] : []
-  })
-  const summaryResults = useQueries({ queries: summaries.map(({ source }) => summaryQuery(source)) })
-  const summaryCards = summaries.map(({ metric }, index) =>
-    <CommunityMetric key={metric.path} metric={metric} query={summaryResults[index]} />)
-  const metricCount = (canSeeCI ? 3 : 0) + Number(canSeeModels) + (metrics ? summaryCards.length : 0)
-  // 手动 refetch 会绕过 enabled；刷新列表也必须只包含获准的查询。
-  const queries = [
-    ...summaryResults,
-    ...(canSeeCI ? [ci] : []),
-    ...(canSeeModels ? [models] : []),
-    ...(canSeeStatus ? [system] : []),
-    ...(canSeeProjects ? [ascend, vllm] : []),
-  ]
-  const initialLoad = queries.length > 0 && queries.every(q => q.isLoading)
+  const queries = [ci, models, system, pulls, ascend, vllm]
+  const initialLoad = queries.every(q => q.isLoading)
   const refreshing = queries.some(q => q.isRefetching)
 
-  const runs = (canSeeCI ? ci.data ?? [] : []).flatMap(item => item.latest_run ? [item.latest_run] : [])
+  const runs = (ci.data ?? []).flatMap(item => item.latest_run ? [item.latest_run] : [])
   const total = ci.data?.length ?? 0
   const passed = runs.filter(run => run.conclusion === 'success').length
   const risks = runs.filter(run => blocked.has(run.conclusion ?? '')).length
@@ -299,11 +270,13 @@ export default function OperationsOverview() {
     total ? '暂无运行记录' : '暂无已启用的 Workflow'
   const modelNote = hasReports ? '最新验证成功的模型' : modelTotal ? `已配置 ${modelTotal} 个模型，暂无报告` :
     models.isLoading ? '正在加载' : models.isError ? '模型结果加载失败' : '暂无模型数据'
-  const scheduler = canSeeStatus ? system.data?.scheduler : undefined
+  const pullNote = pulls.isError ? (pulls.data ? '刷新失败，显示上次结果' : '加载失败，请刷新') :
+    pulls.isLoading ? '正在加载' : pulls.data?.total ? `最近更新 · 共 ${pulls.data.total} 条` : '暂无数据'
+  const scheduler = system.data?.scheduler
   const nextSync = scheduler?.tasks?.ci_sync?.next_sync
   const healthy = system.data?.database.connected && scheduler?.running
   const statusTone = !system.data?.database.connected ? 'is-danger' : healthy ? 'is-ok' : 'is-warn'
-  const syncNote = !canSeeStatus ? '正在运行的 Workflow' : !scheduler ? '同步计划未知' : !scheduler.running ? '调度已暂停' :
+  const syncNote = !scheduler ? '同步计划未知' : !scheduler.running ? '调度已暂停' :
     nextSync ? `下次同步 ${formatTimezone(nextSync, 'HH:mm')}` : '等待同步计划'
   const successRate = total && runs.length ? `${Math.round(passed / total * 100)}%` : '—'
   const ciHealthTone = runs.length > 0 && risks === 0 && passed === total ? 'is-ok' : 'is-brand'
@@ -317,7 +290,7 @@ export default function OperationsOverview() {
       <header className="ws-page-header ops-hero">
         <div className="ops-hero-lead">
           <h1 className="ws-page-title">社区运营总览</h1>
-          {canSeeStatus && system.data && (
+          {system.data && (
             <div className="ws-page-meta ops-meta">
               <span className={`workspace-status-pill ${statusTone}`}>
                 {healthy ? <CheckCircleOutlined /> : <AlertOutlined />}
@@ -341,7 +314,7 @@ export default function OperationsOverview() {
           <Button
             className="ops-refresh-btn"
             icon={<ReloadOutlined />}
-            disabled={!queries.length || queries.some(q => q.isLoading)}
+            disabled={queries.some(q => q.isLoading)}
             loading={refreshing}
             onClick={() => queries.forEach(q => void q.refetch())}
           >
@@ -349,41 +322,28 @@ export default function OperationsOverview() {
           </Button>
         </div>
       </header>
-      {!canSeeCI && !canSeeModels && !canSeeProjects && !summaries.length && <Empty description="当前账号暂无可展示的看板数据" />}
-      {canSeeStatus && system.isError && <QueryFailure subject="服务状态" error={system.error} hasData={!!system.data}
+      {system.isError && <QueryFailure subject="服务状态" error={system.error} hasData={!!system.data}
         retrying={system.isFetching} onRetry={() => system.refetch()} />}
       {initialLoad ? <LoadingState layout="page" label="正在加载运营总览" /> : (
         <>
-          {!metrics && summaries.length > 0 && (
-            <section className="ws-kpi-band ops-summary" aria-label="社区概览">
-              {summaryCards}
-            </section>
-          )}
-          {(canSeeCI || canSeeModels) && (
-            <section className={`ws-kpi-band ws-kpi-band--cols-${metricCount} ops-summary`} aria-label="关键运营指标">
-              {refreshing && <RefreshProgress label="正在刷新运营总览" />}
-              {canSeeCI && (<>
-                <Metric title="CI 健康度" tone={ciHealthTone} value={successRate} to={ciPath}
-                  note={runs.length ? `${passed}/${total} 个 Workflow 最近运行成功` : total ? `已启用 ${total} 个 Workflow` : ciNote} />
-                <Metric title="需要关注" tone={risks ? 'is-risk' : runs.length ? 'is-ok' : ''} value={runs.length ? risks : '—'}
-                  note={runs.length ? '失败或阻塞的 CI 运行' : ciNote} to={ciPath} />
-              </>)}
-              {canSeeModels && (
-                <Metric
-                  title="模型验证"
-                  tone={hasReports && modelFailed > 0 ? 'is-risk' : hasReports && verified > 0 ? 'is-ok' : ''}
-                  to={modelPath}
-                  note={modelNote}
-                  value={hasReports ? <>{verified}<small> / {modelTotal}</small></> : '—'}
-                />
-              )}
-              {canSeeCI && (
-                <Metric title="运行态" tone={running > 0 ? 'is-running' : ''} to={ciPath}
-                  value={runs.length ? running : '—'} note={syncNote} />
-              )}
-              {metrics && summaryCards}
-            </section>
-          )}
+          <section className="ws-kpi-band ws-kpi-band--cols-5 ops-summary" aria-label="关键运营指标">
+            {refreshing && <RefreshProgress label="正在刷新运营总览" />}
+            <Metric title="CI 健康度" tone={ciHealthTone} value={successRate} to={ciPath}
+              note={runs.length ? `${passed}/${total} 个 Workflow 最近运行成功` : total ? `已启用 ${total} 个 Workflow` : ciNote} />
+            <Metric title="需要关注" tone={risks ? 'is-risk' : runs.length ? 'is-ok' : ''} value={runs.length ? risks : '—'}
+              note={runs.length ? '失败或阻塞的 CI 运行' : ciNote} to={ciPath} />
+            <Metric
+              title="模型验证"
+              tone={hasReports && modelFailed > 0 ? 'is-risk' : hasReports && verified > 0 ? 'is-ok' : ''}
+              to={modelPath}
+              note={modelNote}
+              value={hasReports ? <>{verified}<small> / {modelTotal}</small></> : '—'}
+            />
+            <Metric title="运行态" tone={running > 0 ? 'is-running' : ''} to={ciPath}
+              value={runs.length ? running : '—'} note={syncNote} />
+            <Metric title="开放的 PR" value={pulls.data?.total ? pulls.data.open_count : '—'} note={pullNote}
+              to={canVisit('/pr-pipeline', can) ? '/pr-pipeline' : undefined} />
+          </section>
 
           {runs.length > 0 && !ci.isError && (
             <div className={`ops-attention ${risks ? 'is-risk' : 'is-ok'}`}>
@@ -403,92 +363,86 @@ export default function OperationsOverview() {
             </div>
           )}
 
-          {canSeeCI && (
-            <section aria-labelledby="ops-ci">
-              <div className="ops-heading">
-                <div className="ops-heading-group">
-                  <h2 id="ops-ci"><ScheduleOutlined /> CI 最新结果</h2>
-                  {total > 0 && (
-                    <div className="ops-summary-pills" aria-label="CI 状态摘要">
-                      <span className="ops-pill is-neutral">共 {total} 项</span>
-                      {runs.length > 0 && passed > 0 && (
-                        <span className="ops-pill is-ok"><CheckCircleOutlined aria-hidden /> 通过 {passed}</span>
-                      )}
-                      {runs.length > 0 && risks > 0 && (
-                        <span className="ops-pill is-danger"><AlertOutlined aria-hidden /> 异常 {risks}</span>
-                      )}
-                      {runs.length > 0 && running > 0 && (
-                        <span className="ops-pill is-active"><ClockCircleOutlined aria-hidden /> 进行中 {running}</span>
-                      )}
-                    </div>
-                  )}
-                </div>
-                {canVisit('/ci/daily-report', can) && (
-                  <Link
-                    to="/ci/daily-report"
-                    className="ops-heading-link"
-                    onMouseEnter={() => preloadRoute('/ci/daily-report')}
-                    onFocus={() => preloadRoute('/ci/daily-report')}
-                  >
-                    综合报告 <ArrowRightOutlined />
-                  </Link>
+          <section aria-labelledby="ops-ci">
+            <div className="ops-heading">
+              <div className="ops-heading-group">
+                <h2 id="ops-ci"><ScheduleOutlined /> CI 最新结果</h2>
+                {total > 0 && (
+                  <div className="ops-summary-pills" aria-label="CI 状态摘要">
+                    <span className="ops-pill is-neutral">共 {total} 项</span>
+                    {runs.length > 0 && passed > 0 && (
+                      <span className="ops-pill is-ok"><CheckCircleOutlined aria-hidden /> 通过 {passed}</span>
+                    )}
+                    {runs.length > 0 && risks > 0 && (
+                      <span className="ops-pill is-danger"><AlertOutlined aria-hidden /> 异常 {risks}</span>
+                    )}
+                    {runs.length > 0 && running > 0 && (
+                      <span className="ops-pill is-active"><ClockCircleOutlined aria-hidden /> 进行中 {running}</span>
+                    )}
+                  </div>
                 )}
               </div>
-              <Results query={ci} subject="CI 最新结果" empty="暂无已启用的 Workflow"
-                gridClassName="ops-results--ci"
-                render={item => <WorkflowCard key={item.workflow_name} result={item} details={fullCI} />} />
-            </section>
-          )}
-
-          {canSeeModels && (
-            <section aria-labelledby="ops-models">
-              <div className="ops-heading">
-                <div className="ops-heading-group">
-                  <h2 id="ops-models"><ExperimentOutlined /> 模型最新结果</h2>
-                  {modelTotal > 0 && (
-                    <div className="ops-summary-pills" aria-label="模型验证摘要">
-                      <span className="ops-pill is-neutral">共 {modelTotal} 个</span>
-                      {hasReports && verified > 0 && (
-                        <span className="ops-pill is-ok"><CheckCircleOutlined aria-hidden /> 通过 {verified}</span>
-                      )}
-                      {hasReports && modelFailed > 0 && (
-                        <span className="ops-pill is-danger"><AlertOutlined aria-hidden /> 异常 {modelFailed}</span>
-                      )}
-                      {hasReports && modelRunning > 0 && (
-                        <span className="ops-pill is-active"><ClockCircleOutlined aria-hidden /> 进行中 {modelRunning}</span>
-                      )}
-                    </div>
-                  )}
-                </div>
-                {modelPath && <Link
-                  to={modelPath}
+              {canVisit('/ci/daily-report', can) && (
+                <Link
+                  to="/ci/daily-report"
                   className="ops-heading-link"
-                  onMouseEnter={() => preloadRoute('/models')}
-                  onFocus={() => preloadRoute('/models')}
+                  onMouseEnter={() => preloadRoute('/ci/daily-report')}
+                  onFocus={() => preloadRoute('/ci/daily-report')}
                 >
-                  模型验证 <ArrowRightOutlined />
-                </Link>}
-              </div>
-              <Results query={models} subject="模型最新结果" empty="暂无模型数据"
-                gridClassName="ops-results--models"
-                render={item => <ModelCard key={item.model_id} model={item} details={fullModels} />} />
-            </section>
-          )}
+                  综合报告 <ArrowRightOutlined />
+                </Link>
+              )}
+            </div>
+            <Results query={ci} subject="CI 最新结果" empty="暂无已启用的 Workflow"
+              gridClassName="ops-results--ci"
+              render={item => <WorkflowCard key={item.workflow_name} result={item} details={fullCI} />} />
+          </section>
 
-          {canSeeProjects && (
-            <section aria-labelledby="ops-activity">
-              <div className="ops-heading">
-                <div className="ops-heading-group">
-                  <h2 id="ops-activity"><GithubOutlined /> 社区项目动态</h2>
-                </div>
-                <time dateTime={activityDate}>{activityDate}</time>
+          <section aria-labelledby="ops-models">
+            <div className="ops-heading">
+              <div className="ops-heading-group">
+                <h2 id="ops-models"><ExperimentOutlined /> 模型最新结果</h2>
+                {modelTotal > 0 && (
+                  <div className="ops-summary-pills" aria-label="模型验证摘要">
+                    <span className="ops-pill is-neutral">共 {modelTotal} 个</span>
+                    {hasReports && verified > 0 && (
+                      <span className="ops-pill is-ok"><CheckCircleOutlined aria-hidden /> 通过 {verified}</span>
+                    )}
+                    {hasReports && modelFailed > 0 && (
+                      <span className="ops-pill is-danger"><AlertOutlined aria-hidden /> 异常 {modelFailed}</span>
+                    )}
+                    {hasReports && modelRunning > 0 && (
+                      <span className="ops-pill is-active"><ClockCircleOutlined aria-hidden /> 进行中 {modelRunning}</span>
+                    )}
+                  </div>
+                )}
               </div>
-              <div className="ops-grid ops-projects">
-                <ActivityCard project="ascend" title="vLLM Ascend" query={ascend} details={fullProjects} />
-                <ActivityCard project="vllm" title="vLLM" query={vllm} details={fullProjects} />
+              {modelPath && <Link
+                to={modelPath}
+                className="ops-heading-link"
+                onMouseEnter={() => preloadRoute('/models')}
+                onFocus={() => preloadRoute('/models')}
+              >
+                模型验证 <ArrowRightOutlined />
+              </Link>}
+            </div>
+            <Results query={models} subject="模型最新结果" empty="暂无模型数据"
+              gridClassName="ops-results--models"
+              render={item => <ModelCard key={item.model_id} model={item} details={fullModels} />} />
+          </section>
+
+          <section aria-labelledby="ops-activity">
+            <div className="ops-heading">
+              <div className="ops-heading-group">
+                <h2 id="ops-activity"><GithubOutlined /> 社区项目动态</h2>
               </div>
-            </section>
-          )}
+              <time dateTime={activityDate}>{activityDate}</time>
+            </div>
+            <div className="ops-grid ops-projects">
+              <ActivityCard project="ascend" title="vLLM Ascend" query={ascend} details={fullProjects} />
+              <ActivityCard project="vllm" title="vLLM" query={vllm} details={fullProjects} />
+            </div>
+          </section>
         </>
       )}
     </div>

@@ -12,7 +12,8 @@ const allPermissions = [
   'diagnosis.read', 'pr.read', 'system.status',
 ]
 
-function renderOverview(workflows: WorkflowLatestResult[], models: ModelLatestResult[] = [], permissions = allPermissions) {
+function renderOverview(workflows: WorkflowLatestResult[], models: ModelLatestResult[] = [], permissions = allPermissions,
+  pulls = { total: 200, open_count: 27 }) {
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } })
   client.setQueryData(['current-user'], { is_active: true, permissions })
   client.setQueryData(['community', 'ci-workflows'], [{ conclusion: 'success' }, { conclusion: 'failure' }])
@@ -35,6 +36,7 @@ function renderOverview(workflows: WorkflowLatestResult[], models: ModelLatestRe
     timestamp: '2026-12-20T04:00:00Z',
   })
   client.setQueryData(['community', 'pull-requests'], [{ state: 'open' }])
+  client.setQueryData(['overview', 'pull-requests'], pulls)
   const date = formatTimezone(dayjs().subtract(1, 'day'), 'YYYY-MM-DD')
   for (const project of ['ascend', 'vllm']) {
     client.setQueryData(['overview', 'activity', project, date], {
@@ -108,24 +110,23 @@ it('restores the summary, individual runs, model reports and both community proj
   expect(html).toContain('快捷工作台')
   expect(html).toContain('ws-page-header')
   expect(html).toContain('ws-kpi-band')
+  expect(html).toContain('href="/pr-pipeline"')
   expect(html).not.toContain('快速搜索')
   expect(html).not.toContain('Ctrl K')
 })
 
-it('uses just permitted summaries even when cached full results exist', () => {
+it('uses the overview projection for a summary-only destination, never its cached full results', () => {
   const html = renderOverview([{ workflow_name: 'Restricted-CI', hardware: 'A3', latest_run: null }],
     [], ['home.read', 'ci.workflow.summary'])
-  expect(html).toContain('CI 运行成功')
-  expect(html).toContain('最近运行 · 共 2 条')
+  expect(html).toContain('Public-CI')
+  expect(html).toContain('Public-Model')
   expect(html).toContain('href="/ci/workflow-status"')
-  expect(html).not.toMatch(/Restricted-CI|Public-CI|Public-Model|核心服务正常|模型验证|暂无可展示|\/ci\/runs\//)
-  const full = renderOverview([], [], [...allPermissions, 'ci.workflow.summary', 'model.summary'])
-  expect(full).not.toContain('社区概览')
+  expect(html).not.toMatch(/Restricted-CI|最近运行 · 共|href="\/models|\/ci\/runs\//)
 })
 
 it('shows the full overview without opening reports, details or privileged cached data', () => {
   const html = renderOverview([{ workflow_name: 'Restricted-CI', hardware: 'A3', latest_run: null }], [],
-    ['home.read', 'home.metrics', 'ci.workflow.summary', 'model.summary', 'pr.summary', 'project.summary'])
+    ['home.read', 'ci.workflow.summary', 'model.summary', 'pr.summary', 'project.summary'])
   for (const fragment of ['核心服务正常', 'CI 健康度', 'Public-CI', '1 个交付风险', '模型最新结果',
     'Public-Model', '97.00%', '社区项目动态', 'vLLM Ascend', '>59<', '开放的 PR',
     'href="/ci/workflow-status"', 'href="/models"', 'href="/pr-pipeline"']) {
@@ -135,25 +136,42 @@ it('shows the full overview without opening reports, details or privileged cache
 })
 
 it('keeps overview metrics independent of access to destination pages', () => {
-  const rights = ['home.read', 'home.metrics']
+  const rights = ['home.read']
   const html = renderOverview([], [], rights)
   expect(html).toContain('Public-CI')
   expect(html).toContain('Public-Model')
-  expect(html).not.toMatch(/href="\/(ci|models|pr-pipeline|github-activity)|开放的 PR/)
+  expect(html).toContain('核心服务正常')
+  expect(html).toContain('>59<')
+  expect(html).not.toMatch(/调度已暂停|开始诊断|综合报告|>17</)
+  expect(html).toContain('开放的 PR')
+  expect(html).toContain('>27<')
+  expect(html).toContain('最近更新 · 共 200 条')
+  expect(html).not.toMatch(/href="\/(ci|models|pr-pipeline|github-activity)/)
   expect(renderOverview([], [], [...rights, 'ci.report.summary'])).toContain('href="/ci/daily-report"')
-  expect(renderOverview([], [], ['home.metrics'])).not.toContain('Public-CI')
   const combined = renderOverview([], [], [...rights, 'ci.workflow.read'])
   expect(combined).not.toContain('Public-CI')
   expect(combined).toContain('Public-Model')
 })
 
-it('does not render cached module data or shortcuts after permissions are revoked', () => {
+it('distinguishes an empty PR sample from a sample with zero open PRs', () => {
+  const empty = renderOverview([], [], ['home.read'], { total: 0, open_count: 0 })
+  expect(empty).toMatch(/开放的 PR[\s\S]*?>—<\/strong>[\s\S]*?暂无数据/)
+  const closed = renderOverview([], [], ['home.read'], { total: 45, open_count: 0 })
+  expect(closed).toMatch(/开放的 PR[\s\S]*?>0<\/strong>[\s\S]*?最近更新 · 共 45 条/)
+})
+
+it.each([
+  { rights: [] },
+  { rights: ['home.metrics'] },
+  { rights: ['ci.workflow.read', 'model.summary', 'pr.summary', 'system.status', 'project.read'] },
+])('does not render cached results without home.read ($rights)', ({ rights }) => {
   const html = renderOverview([{ workflow_name: 'Restricted-CI', hardware: 'A3', latest_run: null }], [{
     model_id: 7, model_name: 'Restricted-Model', series: null, report_id: null, status: null,
     accuracy: null, throughput: null, first_token_latency: null, created_at: null, github_html_url: null,
-  }], [])
+  }], rights)
   expect(html).toContain('当前账号暂无可展示的看板数据')
-  for (const fragment of ['Restricted-CI', 'Restricted-Model', '调度已暂停', '/github-activity/', '/ci/', '/models/']) {
+  for (const fragment of ['Public-CI', 'Public-Model', 'Restricted-CI', 'Restricted-Model', '调度已暂停',
+    '社区项目动态', '开放的 PR', '核心服务正常', '/github-activity/', '/ci/', '/models/']) {
     expect(html).not.toContain(fragment)
   }
 })

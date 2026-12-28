@@ -71,7 +71,7 @@ export default function WorkflowStatusConfig() {
   const { search } = useLocation()
   const tab = new URLSearchParams(search).get('tab')
   const items = [
-    ...(can('ci.workflow.watch_view') ? [
+    ...(can('ci.config.read') ? [
       { key: 'general', label: '配置', children: <GeneralPanel /> },
       { key: 'rules', label: 'Workflow 规则', children: <RulesPanel /> },
     ] : []),
@@ -371,9 +371,11 @@ function GeneralPanel() {
         </Form.Item>
         <Form.Item wrapperCol={{ offset: 0 }} style={{ marginTop: 16 }}>
           <Space className="daily-cases-actions" size={8}>
-            <Button type="primary" icon={<SaveOutlined />} htmlType="submit" loading={saveMutation.isPending}>
-              保存
-            </Button>
+            {canSave && (
+              <Button type="primary" icon={<SaveOutlined />} htmlType="submit" loading={saveMutation.isPending}>
+                保存
+              </Button>
+            )}
             <Button
               className="daily-trigger-refresh"
               icon={<ReloadOutlined />}

@@ -6,7 +6,7 @@ import json
 import logging
 import math
 
-from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile, status
 from sqlalchemy import select
 
 logger = logging.getLogger(__name__)
@@ -23,11 +23,18 @@ from contracts.schemas import (
     ModelReportUpdate,
     ModelTrendData,
 )
+from iam.guard import allows, require
 from infrastructure.clients.github_client import GitHubClient
 from infrastructure.core.config import settings
 from infrastructure.persistence.models import ModelConfig, ModelReport
 from model_sync.model_sync_service import ModelSyncService
 from model_sync.model_trend_service import ModelTrendService
+from model_sync.startup_commands import (
+    StartupCommands,
+    contains_mask,
+    display_command,
+    stored_commands,
+)
 from tooling.generators.startup_command_generator import StartupCommandGenerator
 
 router = APIRouter()
@@ -35,13 +42,12 @@ router = APIRouter()
 
 # ============ 模型配置 CRUD ============
 
-def parse_model_json_fields(model: ModelConfig) -> dict:
+def parse_model_json_fields(model: ModelConfig, *, grants: frozenset[str] = frozenset()) -> dict:
     """解析模型的 JSON 字段"""
     model_dict = {
         'id': model.id,
         'model_name': model.model_name,
         'series': model.series,
-        'config_yaml': model.config_yaml,
         'status': model.status,
         'created_at': model.created_at,
         'updated_at': model.updated_at,
@@ -49,7 +55,12 @@ def parse_model_json_fields(model: ModelConfig) -> dict:
     }
 
     # 解析 JSON 字符串为字典
-    for field in ['key_metrics_config', 'pass_threshold', 'startup_commands']:
+    if allows(grants, "model.commands"):
+        reveal_sensitive = allows(grants, "model.commands_edit")
+        if reveal_sensitive:
+            model_dict["config_yaml"] = model.config_yaml
+        model_dict["startup_commands"] = stored_commands(model.startup_commands, reveal_sensitive=reveal_sensitive)
+    for field in ('key_metrics_config', 'pass_threshold'):
         value = getattr(model, field, None)
         if value:
             try:
@@ -62,8 +73,27 @@ def parse_model_json_fields(model: ModelConfig) -> dict:
     return model_dict
 
 
-@router.get("", response_model=list[ModelConfigResponse])
+def _reject_masked_commands(commands: StartupCommands | None) -> None:
+    if commands and contains_mask(commands):
+        raise HTTPException(422, "不能保存已隐藏的启动命令，请刷新后重新编辑")
+
+
+def _model_changes(request: Request, data: ModelConfigCreate | ModelConfigUpdate) -> dict:
+    values = data.model_dump(exclude_unset=True)
+    # An explicit null or empty object clears the commands and is also a write.
+    if 'startup_commands' in values or 'config_yaml' in values:
+        require(request, "model.commands_edit")
+        _reject_masked_commands(data.startup_commands)
+    for field in ('key_metrics_config', 'pass_threshold', 'startup_commands'):
+        if values.get(field) is not None:
+            values[field] = json.dumps(values[field])
+    return values
+
+
+@router.get("/board/configs", response_model=list[ModelConfigResponse], response_model_exclude_unset=True)
+@router.get("", response_model=list[ModelConfigResponse], response_model_exclude_unset=True)
 async def list_models(
+    request: Request,
     db: DbSession,
     series: str | None = Query(None, description="模型系列过滤"),
     status: str | None = Query(None, description="状态过滤"),
@@ -83,7 +113,7 @@ async def list_models(
     models = result.scalars().all()
 
     # 解析 JSON 字段
-    return [parse_model_json_fields(model) for model in models]
+    return [parse_model_json_fields(model, grants=request.state.grants) for model in models]
 
 
 def _metrics_object(value: object) -> dict:
@@ -244,8 +274,8 @@ async def sync_upstream_endpoint_primary(
 
 # ============ 模型详情 ============
 
-@router.get("/{model_id}", response_model=ModelConfigResponse)
-async def get_model(db: DbSession, model_id: int):
+@router.get("/{model_id}", response_model=ModelConfigResponse, response_model_exclude_unset=True)
+async def get_model(request: Request, db: DbSession, model_id: int):
     """获取模型详情"""
     stmt = select(ModelConfig).where(ModelConfig.id == model_id)
     result = await db.execute(stmt)
@@ -257,38 +287,18 @@ async def get_model(db: DbSession, model_id: int):
             detail="模型不存在",
         )
 
-    # 解析 JSON 字段
-    model_dict = {
-        'id': model.id,
-        'model_name': model.model_name,
-        'series': model.series,
-        'config_yaml': model.config_yaml,
-        'status': model.status,
-        'created_at': model.created_at,
-        'updated_at': model.updated_at,
-    }
-
-    # 解析 JSON 字符串为字典
-    for field in ['key_metrics_config', 'pass_threshold', 'startup_commands']:
-        value = getattr(model, field, None)
-        if value:
-            try:
-                model_dict[field] = json.loads(value)
-            except (json.JSONDecodeError, TypeError):
-                model_dict[field] = None
-        else:
-            model_dict[field] = None
-
-    return model_dict
+    return parse_model_json_fields(model, grants=request.state.grants)
 
 
-@router.post("", response_model=ModelConfigResponse, status_code=status.HTTP_201_CREATED)
+@router.post("", response_model=ModelConfigResponse, response_model_exclude_unset=True, status_code=status.HTTP_201_CREATED)
 async def create_model(
+    request: Request,
     db: DbSession,
     model_data: ModelConfigCreate,
     current_user: CurrentAdminUser
 ):
     """创建模型配置"""
+    values = _model_changes(request, model_data)
     # 检查是否已存在
     stmt = select(ModelConfig).where(
         ModelConfig.model_name == model_data.model_name
@@ -303,22 +313,24 @@ async def create_model(
         )
 
     # 创建模型
-    model = ModelConfig(**model_data.model_dump(), created_by=current_user.id)
+    model = ModelConfig(**values, created_by=current_user.id)
     db.add(model)
     await db.commit()
     await db.refresh(model)
 
-    return parse_model_json_fields(model)
+    return parse_model_json_fields(model, grants=request.state.grants)
 
 
-@router.put("/{model_id}", response_model=ModelConfigResponse)
+@router.put("/{model_id}", response_model=ModelConfigResponse, response_model_exclude_unset=True)
 async def update_model(
+    request: Request,
     db: DbSession,
     model_id: int,
     model_data: ModelConfigUpdate,
     current_user: CurrentAdminUser
 ):
     """更新模型配置"""
+    update_data = _model_changes(request, model_data)
     stmt = select(ModelConfig).where(ModelConfig.id == model_id)
     result = await db.execute(stmt)
     model = result.scalar_one_or_none()
@@ -330,18 +342,13 @@ async def update_model(
         )
 
     # 更新字段
-    update_data = model_data.model_dump(exclude_unset=True)
     for field, value in update_data.items():
-        # JSON 字段需要序列化
-        if field in ["key_metrics_config", "pass_threshold", "startup_commands"]:
-            if value is not None:
-                value = json.dumps(value)
         setattr(model, field, value)
 
     await db.commit()
     await db.refresh(model)
 
-    return parse_model_json_fields(model)
+    return parse_model_json_fields(model, grants=request.state.grants)
 
 
 @router.delete("/{model_id}", response_model=Message)
@@ -782,8 +789,8 @@ async def get_model_trends(
 
 # ============ 启动命令 ============
 
-@router.get("/{model_id}/startup-commands", response_model=dict[str, dict[str, dict[str, str]]])
-async def get_startup_commands(db: DbSession, model_id: int):
+@router.get("/{model_id}/startup-commands", response_model=StartupCommands)
+async def get_startup_commands(request: Request, db: DbSession, model_id: int):
     """获取模型的 vLLM 启动命令（多维度）"""
     stmt = select(ModelConfig).where(ModelConfig.id == model_id)
     result = await db.execute(stmt)
@@ -795,25 +802,20 @@ async def get_startup_commands(db: DbSession, model_id: int):
             detail="模型不存在",
         )
 
-    # 返回存储的启动命令
-    if model.startup_commands:
-        try:
-            return json.loads(model.startup_commands)
-        except Exception:
-            # 如果不是 JSON，返回空字典
-            return {}
-
-    return {}
+    return stored_commands(
+        model.startup_commands, reveal_sensitive=allows(request.state.grants, "model.commands_edit"),
+    ) or {}
 
 
-@router.put("/{model_id}/startup-commands", response_model=dict[str, dict[str, dict[str, str]]])
+@router.put("/{model_id}/startup-commands", response_model=StartupCommands)
 async def update_startup_commands(
     db: DbSession,
     model_id: int,
-    commands: dict[str, dict[str, dict[str, str]]],
+    commands: StartupCommands,
     current_user: CurrentAdminUser
 ):
     """更新启动命令（管理员可配置多维度命令）"""
+    _reject_masked_commands(commands)
     stmt = select(ModelConfig).where(ModelConfig.id == model_id)
     result = await db.execute(stmt)
     model = result.scalar_one_or_none()
@@ -832,8 +834,9 @@ async def update_startup_commands(
     return commands
 
 
-@router.post("/{model_id}/startup-commands/generate", response_model=dict[str, dict[str, dict[str, str]]])
+@router.post("/{model_id}/startup-commands/generate", response_model=StartupCommands)
 async def generate_startup_command(
+    request: Request,
     db: DbSession,
     model_id: int,
     _user: CurrentUser,
@@ -864,7 +867,7 @@ async def generate_startup_command(
     return {
         version: {
             "standard": {
-                "A2": command
+                "A2": display_command(command, reveal_sensitive=allows(request.state.grants, "model.commands_edit"))
             }
         }
     }

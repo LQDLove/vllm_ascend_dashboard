@@ -24,6 +24,7 @@ import {
   SyncOutlined,
 } from '@ant-design/icons'
 import { useNavigate } from 'react-router-dom'
+import { usePermissions } from '../hooks/usePermissions'
 
 import {
   getUpstreamOverview,
@@ -148,6 +149,7 @@ function OverviewStats({
 }
 
 export default function UpstreamTest() {
+  const canSync = usePermissions()('upstream.sync')
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const [issueState, setIssueState] = useState<'open' | 'resolved' | 'other'>('open')
@@ -208,9 +210,11 @@ export default function UpstreamTest() {
                 image={Empty.PRESENTED_IMAGE_SIMPLE}
                 description={overview.message || '尚未同步上游测试结果'}
               >
-                <Button type="primary" onClick={() => syncMutation.mutate()} loading={syncMutation.isPending}>
-                  立即同步
-                </Button>
+                {canSync && (
+                  <Button type="primary" onClick={() => syncMutation.mutate()} loading={syncMutation.isPending}>
+                    立即同步
+                  </Button>
+                )}
               </Empty>
             </div>
             {overview.last_error && (
@@ -253,13 +257,15 @@ export default function UpstreamTest() {
               <ClockCircleOutlined /> 数据时间 {dayjs(overview.fetched_at).format('YYYY-MM-DD HH:mm')}
             </Text>
           )}
-          <Button
-            icon={<SyncOutlined spin={syncMutation.isPending} />}
-            onClick={() => syncMutation.mutate()}
-            loading={syncMutation.isPending}
-          >
-            立即同步
-          </Button>
+          {canSync && (
+            <Button
+              icon={<SyncOutlined spin={syncMutation.isPending} />}
+              onClick={() => syncMutation.mutate()}
+              loading={syncMutation.isPending}
+            >
+              立即同步
+            </Button>
+          )}
         </div>
       </div>
 

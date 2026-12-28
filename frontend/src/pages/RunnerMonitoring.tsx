@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import { Button, Space, Tabs } from 'antd'
 import { useSearchParams } from 'react-router-dom'
-import { useCurrentUser } from '../hooks/useCurrentUser'
+import { usePermissions } from '../hooks/usePermissions'
 import ResourceInventoryTab from './resource-inventory/ResourceInventoryTab'
 import OverviewTab from './runner-monitoring/OverviewTab'
 import InstancesTab from './runner-monitoring/InstancesTab'
@@ -21,15 +21,9 @@ const TAB_KEYS = ['overview', 'instances', 'pools', 'jobs', 'capacity', 'alerts'
 export default function RunnerMonitoring() {
   const [searchParams, setSearchParams] = useSearchParams()
   const queryString = searchParams.toString()
-  const initialTab = searchParams.get('tab') || 'overview'
-  const [activeTab, setActiveTab] = useState(() => (TAB_KEYS.includes(initialTab) ? initialTab : 'overview'))
-  const { data: currentUser } = useCurrentUser()
-  const canRefresh = currentUser?.role === 'admin' || currentUser?.role === 'super_admin'
-
-  useEffect(() => {
-    const tab = searchParams.get('tab')
-    if (tab && TAB_KEYS.includes(tab)) setActiveTab(tab)
-  }, [searchParams])
+  const canViewInventory = usePermissions()('resource.read')
+  const tab = searchParams.get('tab') || 'overview'
+  const activeTab = TAB_KEYS.includes(tab) && (tab !== 'inventory' || canViewInventory) ? tab : 'overview'
 
   const navigate = (tab: string, params: Record<string, string> = {}) => {
     const next = new URLSearchParams()
@@ -38,7 +32,6 @@ export default function RunnerMonitoring() {
       if (value) next.set(key, value)
     })
     setSearchParams(next, { replace: true })
-    setActiveTab(tab)
   }
 
   const handleTabChange = (key: string) => {
@@ -145,11 +138,10 @@ export default function RunnerMonitoring() {
               <CollectionTab
                 key={tabKey('collection')}
                 active={activeTab === 'collection'}
-                canRefresh={Boolean(canRefresh)}
               />
             ),
           },
-          {
+          ...(canViewInventory ? [{
             key: 'inventory',
             label: '资源拓扑',
             children: (
@@ -158,7 +150,7 @@ export default function RunnerMonitoring() {
                 focusCluster={activeTab === 'inventory' ? focusCluster : null}
               />
             ),
-          },
+          }] : []),
         ]}
       />
     </div>

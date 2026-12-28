@@ -15,6 +15,7 @@ import {
 } from '@ant-design/icons'
 
 import { useComprehensiveReport, useWorkflowStatusRuns } from '../hooks/useCI'
+import { usePermissions } from '../hooks/usePermissions'
 import {
   getWorkflowStatusCategoryLabel,
   type CIResult,
@@ -92,7 +93,9 @@ function CIDailyComprehensiveReport() {
     () => detectPresetFromRange(pickerValue, queryParams.allTime),
     [pickerValue, queryParams.allTime],
   )
-  const [trendMode, setTrendMode] = useState<TrendMode>(() => readStoredReportTrendMode())
+  const canViewWorkflows = usePermissions()('ci.workflow.read')
+  const [preferredTrend, setTrendMode] = useState<TrendMode>(readStoredReportTrendMode)
+  const trendMode = preferredTrend === 'duration' && !canViewWorkflows ? 'failures' : preferredTrend
   const [wfCategories, setWfCategories] = useState<WorkflowStatusCategory[]>(() => readStoredReportWfCategories())
   const [wfBranch, setWfBranch] = useState<string>(() => readStoredReportWfBranch())
   const [nonCiDrill, setNonCiDrill] = useState(false)
@@ -119,7 +122,7 @@ function CIDailyComprehensiveReport() {
     trendMode === 'duration',
   )
   const durationRuns = useMemo<CIResult[]>(() => (
-    (workflowStatusData?.items ?? []).map((item) => ({
+    (canViewWorkflows ? workflowStatusData?.items ?? [] : []).map((item) => ({
       id: item.run_id,
       workflow_name: item.display_name || item.workflow_name,
       run_id: item.run_id,
@@ -134,15 +137,15 @@ function CIDailyComprehensiveReport() {
       created_at: item.created_at || '',
       github_html_url: item.html_url ?? undefined,
     }))
-  ), [workflowStatusData?.items])
+  ), [canViewWorkflows, workflowStatusData?.items])
 
   useEffect(() => {
     try {
-      window.localStorage.setItem(REPORT_TREND_MODE_STORAGE_KEY, trendMode)
+      window.localStorage.setItem(REPORT_TREND_MODE_STORAGE_KEY, preferredTrend)
     } catch {
       // Ignore storage quota / private-mode errors
     }
-  }, [trendMode])
+  }, [preferredTrend])
 
   useEffect(() => {
     try {
@@ -448,6 +451,7 @@ function CIDailyComprehensiveReport() {
       <CIReportKpiRow summary={summary} caseStats={caseStats} />
 
       <CIReportTrendCard
+        canViewWorkflows={canViewWorkflows}
         trendMode={trendMode}
         setTrendMode={setTrendMode}
         nonCiDrill={nonCiDrill}

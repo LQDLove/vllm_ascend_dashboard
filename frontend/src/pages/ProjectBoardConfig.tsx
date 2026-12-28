@@ -1,4 +1,6 @@
 import { errorText, responseErrorText } from '../utils/requestError'
+import { usePermissions } from '../hooks/usePermissions'
+import { useQuery } from '@tanstack/react-query'
 import { useState, useEffect, useMemo, useRef } from 'react'
 import {
   Card,
@@ -80,17 +82,15 @@ const SUPPORT_OPTIONS = [
   { value: 'untested', label: '🟡 未测试', color: 'var(--border-strong)' },
 ]
 
-interface ForceMergeRecord {
-  pr_number: number
-  pr_title: string
-  merged_by_user_id: number
-  merged_by_username: string
-  merged_at: string
-  merge_sha: string
+function readOnlyCell(value: ModelSupportEntry[string]) {
+  if (typeof value === 'boolean') return value ? '支持' : '不支持'
+  return value === '' || value == null ? '—' : value
 }
 
 function ProjectBoardConfig() {
-
+  const can = usePermissions()
+  const canEditMatrix = can('project.matrix')
+  const canViewHistory = can('project.merge_history')
   const [configs, setConfigs] = useState<ProjectDashboardConfig[]>([])
   const [configsLoading, setConfigsLoading] = useState(false)
 
@@ -105,10 +105,14 @@ function ProjectBoardConfig() {
   const [originalModelEntries, setOriginalModelEntries] = useState<ModelSupportEntryWithKey[]>([])
   const [originalFeatureColumns, setOriginalFeatureColumns] = useState<FeatureColumn[]>(DEFAULT_FEATURE_COLUMNS)
 
-  const [forceMergeRecords, setForceMergeRecords] = useState<ForceMergeRecord[]>([])
-  const [forceMergeRecordsLoading, setForceMergeRecordsLoading] = useState(false)
-
-  const [activeTabKey, setActiveTabKey] = useState('model')
+  const [selectedTab, setSelectedTab] = useState('model')
+  const activeTabKey = canViewHistory ? selectedTab : 'model'
+  const history = useQuery({
+    queryKey: ['project-force-merge-records'],
+    queryFn: getForceMergeRecords,
+    enabled: canViewHistory && activeTabKey === 'forcemerge',
+  })
+  const forceMergeRecords = canViewHistory ? history.data?.records ?? [] : []
 
   // 检测数据变化
   const hasChanges = useMemo(() => {
@@ -128,7 +132,6 @@ function ProjectBoardConfig() {
   // 加载配置
   useEffect(() => {
     loadConfigs()
-    loadForceMergeRecords()
   }, [])
 
   const loadConfigs = async () => {
@@ -140,18 +143,6 @@ function ProjectBoardConfig() {
       message.error('加载配置失败：' + (responseErrorText(error) || errorText(error)))
     } finally {
       setConfigsLoading(false)
-    }
-  }
-
-  const loadForceMergeRecords = async () => {
-    setForceMergeRecordsLoading(true)
-    try {
-      const data = await getForceMergeRecords()
-      setForceMergeRecords(data.records)
-    } catch (error) {
-      message.error('加载合入记录失败：' + (responseErrorText(error) || errorText(error)))
-    } finally {
-      setForceMergeRecordsLoading(false)
     }
   }
 
@@ -184,6 +175,7 @@ function ProjectBoardConfig() {
 
   // 保存模型矩阵
   const handleSaveModelMatrix = async () => {
+    if (!canEditMatrix) return
     try {
       // 移除 key 字段，只保存数据字段
       const entries = modelEntries.map(({ key: _key, ...rest }) => rest)
@@ -604,16 +596,21 @@ function ProjectBoardConfig() {
     }))
   }
 
-  // 渲染特性值（支持/不支持/空）
-
-  // Tab 内容
+  const visibleColumns = canEditMatrix ? modelColumns : modelColumns
+    .filter(column => column.key !== 'actions')
+    .map(column => ({
+      ...column,
+      render: column.key === 'support'
+        ? (value: string) => SUPPORT_OPTIONS.find(option => option.value === value)?.label ?? readOnlyCell(value)
+        : readOnlyCell,
+    }))
 
   const modelTabContent = (
     <div>
       <Card
         className="pbc-card"
         title="模型支持矩阵"
-        extra={
+        extra={canEditMatrix && (
           <Space wrap align="center">
             <Button
               icon={<SettingOutlined />}
@@ -636,11 +633,11 @@ function ProjectBoardConfig() {
               保存所有更改 {hasChanges && <span className="pbc-unsaved-dot">●</span>}
             </Button>
           </Space>
-        }
+        )}
       >
         <div className="pbc-hint-bar">
           <Text type="secondary">
-            提示：所有字段都支持直接编辑，点击特性列可快速切换状态。可点击"管理特性列"自定义特性
+            {canEditMatrix ? '提示：所有字段都支持直接编辑，点击特性列可快速切换状态。可点击"管理特性列"自定义特性' : '只读'}
           </Text>
           <div className="pbc-hint-meta">
             <Tag className="pbc-tag pbc-tag--neutral">{modelEntries.length} 个模型</Tag>
@@ -653,11 +650,11 @@ function ProjectBoardConfig() {
           </div>
         ) : modelEntries.length === 0 ? (
           <div className="pbc-empty-state">
-            <Empty description="暂无模型配置，请点击右上角'添加模型'按钮开始配置" />
+            <Empty description={canEditMatrix ? "暂无模型配置，请点击右上角'添加模型'按钮开始配置" : '暂无模型配置'} />
           </div>
         ) : (
           <Table
-            columns={modelColumns}
+            columns={visibleColumns}
             dataSource={modelEntries}
             loading={configsLoading}
             rowKey="key"
@@ -672,7 +669,9 @@ function ProjectBoardConfig() {
 
   const forceMergeTabContent = (
     <Card className="pbc-card" title="强行合入 PR 记录">
-      {forceMergeRecordsLoading ? (
+      {history.isError ? (
+        <Alert type="error" showIcon message="加载合入记录失败" description={responseErrorText(history.error) || errorText(history.error)} />
+      ) : history.isLoading ? (
         <div className="pbc-loading-state">
           <Spin />
         </div>
@@ -734,7 +733,7 @@ function ProjectBoardConfig() {
       ),
       children: modelTabContent,
     },
-    {
+    ...(canViewHistory ? [{
       key: 'forcemerge',
       label: (
         <Space>
@@ -743,7 +742,7 @@ function ProjectBoardConfig() {
         </Space>
       ),
       children: forceMergeTabContent,
-    },
+    }] : []),
   ]
 
   return (
@@ -760,7 +759,7 @@ function ProjectBoardConfig() {
       {/* Tab 页 */}
       <Tabs
         activeKey={activeTabKey}
-        onChange={setActiveTabKey}
+        onChange={setSelectedTab}
         className="stripe-page-tabs"
         items={tabItems}
       />
@@ -768,7 +767,7 @@ function ProjectBoardConfig() {
       {/* 特性列管理弹窗 */}
       <Modal
         title="管理特性列"
-        open={isFeatureModalOpen}
+        open={canEditMatrix && isFeatureModalOpen}
         onCancel={() => setIsFeatureModalOpen(false)}
         width={800}
         footer={
@@ -841,7 +840,7 @@ function ProjectBoardConfig() {
       {/* 添加/编辑特性列弹窗 */}
       <Modal
         title={editingFeature ? '编辑特性列' : '添加特性列'}
-        open={isFeatureEditModalOpen}
+        open={canEditMatrix && isFeatureEditModalOpen}
         onCancel={() => {
           setIsFeatureEditModalOpen(false)
           featureForm.resetFields()

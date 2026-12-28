@@ -848,7 +848,7 @@ export default function WorkflowStatusPanel() {
               <span className="ci-filter-label">秒</span>
             </div>
             <span className="ws-command-bar__divider" aria-hidden="true" />
-            {can('ci.config.read') && can('ci.workflow.watch_view') && <Button size="small" icon={<SettingOutlined />} onClick={() => navigate('/ci/config?tab=rules')}>
+            {can('ci.config.read') && <Button size="small" icon={<SettingOutlined />} onClick={() => navigate('/ci/config?tab=rules')}>
               关注配置
             </Button>}
             {canDelete && (

@@ -41,6 +41,7 @@ export type OverviewStatus = {
 
 // 总览授权只请求看板投影，不能借用完整项目、系统状态等接口。
 export const overview = {
+  pullRequests: async () => (await api.get<{ open_count: number; total: number }>('/community/overview/pull-requests')).data,
   workflows: async () => (await api.get<WorkflowLatestResult[]>('/community/overview/workflows')).data,
   models: async () => (await api.get<ModelLatestResult[]>('/community/overview/models')).data,
   status: async () => (await api.get<OverviewStatus>('/community/overview/status')).data,

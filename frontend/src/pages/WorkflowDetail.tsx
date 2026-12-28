@@ -89,7 +89,10 @@ function WorkflowDetail() {
   const { data: jobs, isLoading: jobsLoading } = useJobsByRun(runIdNum)
   const { data: currentRun, isLoading: runLoading } = useRunDetail(runIdNum)
   const can = usePermissions()
-  const { data: jobOwners } = useJobOwners(undefined, can('config.ci.read'))
+  const canReadOwners = can('config.ci.read')
+  const canReadReport = can('ci.failure.report')
+  const canAnalyze = canReadReport && can('ci.failure.analyze')
+  const { data: jobOwners } = useJobOwners(undefined, canReadOwners)
   const analyzeMutation = useAnalyzeFailedJob()
 
   const resolvedWorkflowName = currentRun?.workflow_name ?? jobs?.[0]?.workflow_name
@@ -100,7 +103,7 @@ function WorkflowDetail() {
         && (job.conclusion === 'success' || job.conclusion === 'skipped'),
     ),
   )
-  const shouldPollAnalysis = can('ci.failure.report') && isValidRunId && !jobsLoading && !allJobsCompletedSuccess
+  const shouldPollAnalysis = canReadReport && isValidRunId && !jobsLoading && !allJobsCompletedSuccess
   const { data: analysisData } = useFailureAnalysisList(
     { days_back: 30, workflow_name: resolvedWorkflowName },
     shouldPollAnalysis,
@@ -111,13 +114,13 @@ function WorkflowDetail() {
   )
 
   const ownerMap = new Map<string, { owner: string; display_name?: string | null }>()
-  jobOwners?.forEach(owner => {
+  if (canReadOwners) jobOwners?.forEach(owner => {
     const key = `${owner.workflow_name}-${owner.job_name}`
     ownerMap.set(key, { owner: owner.owner, display_name: owner.display_name })
   })
 
   const analysisMap = new Map<number, FailureAnalysis>()
-  if (analysisData?.items) {
+  if (canReadReport && analysisData?.items) {
     for (const item of analysisData.items) {
       analysisMap.set(item.job_id, item)
     }
@@ -132,6 +135,7 @@ function WorkflowDetail() {
   }
 
   const handleQuickAnalyze = (jobId: number) => {
+    if (!canAnalyze) return
     analyzeMutation.mutate(
       { jobId, force: true },
       {
@@ -297,7 +301,7 @@ function WorkflowDetail() {
             >
               {historyJobIds.includes(record.job_id) ? '收起历史' : '查看历史'}
             </Button>
-            {isFailed && (
+            {isFailed && canReadReport && (
               analysis ? (
                 <Tooltip
                   title={
@@ -331,7 +335,7 @@ function WorkflowDetail() {
                         : '分析报告'}
                   </Button>
                 </Tooltip>
-              ) : can('ci.failure.analyze') ? (
+              ) : canAnalyze ? (
                 <Button
                   type="link"
                   icon={<RobotOutlined />}
@@ -341,20 +345,7 @@ function WorkflowDetail() {
                 >
                   分析
                 </Button>
-              ) : (
-                <Tooltip title="仅管理员可触发 AI 分析">
-                  <span>
-                    <Button
-                      type="link"
-                      icon={<RobotOutlined />}
-                      style={{ padding: 0 }}
-                      disabled
-                    >
-                      分析
-                    </Button>
-                  </span>
-                </Tooltip>
-              )
+              ) : null
             )}
           </Space>
         )
@@ -363,6 +354,7 @@ function WorkflowDetail() {
     {
       title: '问题分类',
       key: 'problem_category',
+      hidden: !canReadReport,
       width: 100,
       render: (_: unknown, record: CIJob) => {
         const analysis = analysisMap.get(record.job_id)
@@ -374,6 +366,7 @@ function WorkflowDetail() {
     {
       title: '根因摘要',
       key: 'root_cause_summary',
+      hidden: !canReadReport,
       width: 180,
       ellipsis: true,
       render: (_: unknown, record: CIJob) => {
@@ -389,6 +382,7 @@ function WorkflowDetail() {
     {
       title: '改进建议',
       key: 'improvement_measures_summary',
+      hidden: !canReadReport,
       width: 180,
       ellipsis: true,
       render: (_: unknown, record: CIJob) => {
@@ -404,6 +398,7 @@ function WorkflowDetail() {
     {
       title: '责任人',
       key: 'owner',
+      hidden: !canReadOwners,
       render: (_: unknown, record: CIJob) => {
         const ownerKey = `${record.workflow_name}-${record.job_name}`
         const ownerInfo = ownerMap.get(ownerKey)
@@ -627,12 +622,14 @@ function WorkflowDetail() {
         />
       </Card>
 
-      <FailureAnalysisDetailModal
-        open={modalOpen}
-        onClose={() => setModalOpen(false)}
-        jobId={selectedJobId}
-        existingAnalysis={selectedAnalysis}
-      />
+      {canReadReport && (
+        <FailureAnalysisDetailModal
+          open={modalOpen}
+          onClose={() => setModalOpen(false)}
+          jobId={selectedJobId}
+          existingAnalysis={selectedAnalysis}
+        />
+      )}
     </div>
   )
 }

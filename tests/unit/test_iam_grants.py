@@ -90,30 +90,31 @@ async def iam():
     engine.dispose()
 
 
-async def test_same_session_observes_permission_changes_then_logout(iam, monkeypatch):
+async def test_same_session_observes_permission_changes_then_logout(iam):
     from api.main import create_app
     from api.v1 import ci
 
     app = create_app()
     app.dependency_overrides[get_db] = lambda: iam.db
-    monkeypatch.setattr(ci, "get_watch_config", AsyncMock(return_value=ci.WorkflowWatchConfigSchema()))
+    ci.WorkflowConfig.__table__.create(iam.db.sync.connection())
     user = iam.db.sync.get(User, 2)
     pair = await begin_session(iam.db, user)
     auth = {"Authorization": f"Bearer {pair['access_token']}"}
-    watch = "/api/v1/ci/workflow-watch-config"
+    runs = "/api/v1/ci/runs"
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        assert (await client.get(watch, headers=auth)).status_code == 403
+        assert (await client.get(runs, headers=auth)).status_code == 403
         iam.db.add(CustomRole(id=1, name="CI", code="ci", permissions=["ci.workflow.read", "ci.workflow.watch_view"]))
         membership = UserRole(role_id=1, user_id=2)
         iam.db.add(membership)
         await iam.db.commit()
-        assert (await client.get(watch, headers=auth)).status_code == 200
-        assert (await client.put(watch, json={}, headers=auth)).status_code == 403
+        assert (await client.get(runs, headers=auth)).status_code == 200
+        assert (await client.get("/api/v1/ci/workflow-watch-config", headers=auth)).status_code == 403
+        assert (await client.post("/api/v1/ci/workflow-status/sync", headers=auth)).status_code == 403
         await iam.db.delete(membership)
         await iam.db.commit()
-        assert (await client.get(watch, headers=auth)).status_code == 403
+        assert (await client.get(runs, headers=auth)).status_code == 403
         assert (await client.post("/api/v1/auth/logout", headers=auth)).status_code == 200
-        assert (await client.get(watch, headers=auth)).status_code == 401
+        assert (await client.get(runs, headers=auth)).status_code == 401
         refresh = {"Authorization": f"Bearer {pair['refresh_token']}"}
         assert (await client.post("/api/v1/auth/refresh", headers=refresh)).status_code == 401
 
@@ -214,17 +215,17 @@ async def approve(client, body, path="/roles"):
     return preview.json()
 
 
-async def test_builtin_menu_changes_reach_existing_sessions(iam, monkeypatch):
+async def test_builtin_menu_changes_reach_existing_sessions(iam):
     from api.main import create_app
     from api.v1 import ci
 
     app = create_app()
     app.dependency_overrides[get_db] = lambda: iam.db
-    monkeypatch.setattr(ci, "get_watch_config", AsyncMock(return_value=ci.WorkflowWatchConfigSchema()))
+    ci.WorkflowConfig.__table__.create(iam.db.sync.connection())
     pair = await begin_session(iam.db, iam.db.sync.get(User, 2))
     auth = {"Authorization": f"Bearer {pair['access_token']}"}
-    path = "/api/v1/ci/workflow-watch-config"
-    permissions = ["ci.workflow.read", "ci.workflow.watch_view"]
+    path = "/api/v1/ci/runs"
+    permissions = ["ci.workflow.read"]
     body = role(builtin=True, code="user", name="社区成员", permissions=permissions)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test", headers=auth) as client:
         assert (await client.get(path)).status_code == 403
@@ -232,7 +233,7 @@ async def test_builtin_menu_changes_reach_existing_sessions(iam, monkeypatch):
         assert preview["affected_users"] == 1 and preview["added"] == permissions
         assert preview["removed"] == MEMBER_DEFAULTS
         assert (await client.get(path)).status_code == 200
-        assert (await client.put(path, json={})).status_code == 403
+        assert (await client.post("/api/v1/ci/workflow-status/sync")).status_code == 403
         rows = (await iam.client.get("/roles")).json()["items"]
         assert len(rows) == 3
         member = next(r for r in rows if r["code"] == "user")

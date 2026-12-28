@@ -19,6 +19,26 @@ describe('role selection', () => {
     expect(changeSelection(catalog, selection, 'read', false)).toEqual([])
   })
 
+  it('selects the entire page from a partial selection and leaves unrelated grants intact', () => {
+    const report = [
+      permission('summary', 'D'), permission('full', 'O'), permission('collect', 'D', 'full'),
+      permission('analyze', 'D', 'full'), permission('export', 'D', 'full'),
+    ]
+    const all = [...report, permission('other', 'O')]
+    const codes = report.map(p => p.code)
+    const granted = changeSelection(all, ['summary', 'other'], codes, true)
+    expect(granted).toEqual([...codes, 'other'].sort())
+    expect(changeSelection(all, granted, codes, false)).toEqual(['other'])
+  })
+
+  it('applies scoped batches once, including dependencies but never restricted grants', () => {
+    const matching = ['export', 'analyze', 'ops', 'external', 'super']
+    const next = changeSelection(catalog, ['update', 'read'], matching, true, 'user')
+    expect(next).toEqual(['analyze', 'export', 'log', 'read', 'update'])
+    expect(changeSelection(catalog, next, ['log', 'export'], false)).toEqual(['read', 'update'])
+    expect(changeSelection(catalog, [], matching, true, 'admin')).toEqual(['analyze', 'export', 'log', 'ops', 'read'])
+  })
+
   it.each(['ops', 'super', 'external', 'missing', 'admin_only'])('cannot delegate %s', (key) => {
     expect(changeSelection(catalog, [], key, true)).toEqual([])
   })

@@ -23,12 +23,12 @@ export function communityPageFor(path: string, can: Can) {
 }
 
 // 只有已登记的完整路由可继承菜单权限。不能用面包屑或父路径推断权限。
-const routes: Array<[pattern: string, owner: keyof typeof menuPermissions, edit?: string]> = [
+const routes: Array<[pattern: string, owner: keyof typeof menuPermissions, ...required: string[]]> = [
   ['/github-activity/:project', '/project'],
   ['/github-activity/:project/commits/:sha', '/project'],
   ['/pr-pipeline/:prNumber', '/pr-pipeline'],
-  ['/ci/config/rules/new', '/ci/config', 'ci.config.edit'],
-  ['/ci/config/rules/:ruleId/edit', '/ci/config', 'ci.config.edit'],
+  ['/ci/config/rules/new', '/ci/config', 'ci.config.edit', 'ci.config.watch'],
+  ['/ci/config/rules/:ruleId/edit', '/ci/config', 'ci.config.edit', 'ci.config.watch'],
   ['/ci/runs/:runId', '/ci/workflow-status'],
   ['/ci/jobs/:jobId', '/ci/workflow-status'],
   ['/ci/jobs/:workflowName/:jobName', '/ci/workflow-status'],
@@ -46,7 +46,7 @@ const routes: Array<[pattern: string, owner: keyof typeof menuPermissions, edit?
   ['/upstream-test/ci', '/upstream-test'],
   ['/upstream-test/issues', '/upstream-test'],
   ['/upstream-test/landscape', '/upstream-test'],
-  ['/upstream-test/feature-review', '/upstream-test'],
+  ['/upstream-test/feature-review', '/upstream-test', 'upstream.review'],
   ['/models/:id', '/models'],
   ['/daily-pipeline/trigger', '/daily-pipeline/configuration'],
   ['/daily-pipeline/processing-progress', '/daily-pipeline/issue-tracking'],
@@ -60,8 +60,8 @@ export function canVisit(target: string, can: Can): boolean {
   if (direct) return can(direct) || !!communityPageFor(path, can)
   const rule = routes.find(([pattern]) => matchPath(pattern, path))
   if (!rule) return false
-  const [, owner, edit] = rule
-  return can(menuPermissions[owner]) && (!edit || can(edit))
+  const [, owner, ...required] = rule
+  return can(menuPermissions[owner]) && required.every(can)
 }
 
 export function firstAllowedPage(can: Can, group = ''): string | undefined {

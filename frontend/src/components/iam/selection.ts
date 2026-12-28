@@ -7,7 +7,7 @@ export const canDelegate = (item: Permission, baseRole?: string) =>
 // Only add dependencies, never optional sibling operations. Removing a prerequisite
 // clears downstream actions so a hidden selection cannot become active later.
 export function changeSelection(
-  catalog: Permission[], selected: string[], code: string, checked: boolean, baseRole?: string,
+  catalog: Permission[], selected: string[], targets: string | readonly string[], checked: boolean, baseRole?: string,
 ): string[] {
   const allowed = new Map(catalog.filter((item) => canDelegate(item, baseRole)).map((item) => [item.code, item]))
   const chosen = new Set(selected.filter((item) => allowed.has(item)))
@@ -17,8 +17,11 @@ export function changeSelection(
     chosen.add(key)
     item.requires.forEach(add)
   }
-  if (checked) add(code)
-  else chosen.delete(code)
+  // Apply the whole batch before pruning dependents. Never add unrequested siblings.
+  for (const code of typeof targets === 'string' ? [targets] : targets) {
+    if (checked) add(code)
+    else chosen.delete(code)
+  }
 
   let size
   do {

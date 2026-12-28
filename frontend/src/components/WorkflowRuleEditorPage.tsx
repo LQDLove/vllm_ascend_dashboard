@@ -79,7 +79,7 @@ function validateOptionalRegex(label: string) {
 
 export default function WorkflowRuleEditorPage() {
   const can = usePermissions()
-  const canEdit = can('ci.config.watch') && can('ci.config.edit') && can('ci.workflow.watch_view')
+  const canEdit = can('ci.config.read') && can('ci.config.watch') && can('ci.config.edit')
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { ruleId } = useParams<{ ruleId?: string }>()
