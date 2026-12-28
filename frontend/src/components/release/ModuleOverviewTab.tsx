@@ -4,6 +4,8 @@ import {
   Card,
   Col,
   Empty,
+  Modal,
+  Popconfirm,
   Row,
   Select,
   Space,
@@ -22,7 +24,9 @@ import {
   ThunderboltOutlined,
 } from '@ant-design/icons'
 import {
+  dismissThirdPartyOverviewTodo,
   getThirdPartyModuleOverview,
+  restoreThirdPartyOverviewTodo,
   type ThirdPartyModuleOverview,
 } from '../../services/releaseManagement'
 import { formatTimezone } from '../../utils/timezone'
@@ -73,6 +77,7 @@ export default function ModuleOverviewTab({
   const [loading, setLoading] = useState(false)
   const [overview, setOverview] = useState<ThirdPartyModuleOverview | null>(null)
   const [days, setDays] = useState(30)
+  const [dismissedOpen, setDismissedOpen] = useState(false)
 
   const load = useCallback(async () => {
     if (!workflowId) {
@@ -154,6 +159,29 @@ export default function ModuleOverviewTab({
       return
     }
     onNavigate(item.target)
+  }
+
+  const handleDismissTodo = async (
+    item?: NonNullable<ThirdPartyModuleOverview['todo_items']>[number],
+  ) => {
+    if (!item?.key) return
+    try {
+      await dismissThirdPartyOverviewTodo(item.key, 7, item)
+      message.success('已忽略该待办 7 天')
+      await load()
+    } catch {
+      message.error('忽略待办失败')
+    }
+  }
+
+  const handleRestoreTodo = async (key: string) => {
+    try {
+      await restoreThirdPartyOverviewTodo(key)
+      message.success('已恢复该待办')
+      await load()
+    } catch {
+      message.error('恢复待办失败')
+    }
   }
 
   return (
@@ -392,6 +420,16 @@ export default function ModuleOverviewTab({
           <Space>
             <ExclamationCircleOutlined />
             <span>待处理事项（{overview?.todo_items?.length || 0}）</span>
+            {(overview?.dismissed_todo_count ?? 0) > 0 && (
+              <Button
+                size="small"
+                type="link"
+                style={{ paddingInline: 0 }}
+                onClick={() => setDismissedOpen(true)}
+              >
+                已忽略 {overview?.dismissed_todo_count} 项
+              </Button>
+            )}
           </Space>
         }
       >
@@ -400,7 +438,7 @@ export default function ModuleOverviewTab({
         ) : (
           <Table
             size="small"
-            rowKey={(record, index) => `${record.type}-${record.title}-${index}`}
+            rowKey={(record, index) => record.key || `${record.type}-${record.title}-${index}`}
             dataSource={overview?.todo_items || []}
             pagination={{
               pageSize: 10,
@@ -429,11 +467,21 @@ export default function ModuleOverviewTab({
               },
               {
                 title: '操作',
-                width: 110,
+                width: 150,
                 render: (_, record) => (
-                  <Button size="small" type="link" onClick={() => handleTodoAction(record)}>
-                    去处理
-                  </Button>
+                  <Space size={4}>
+                    <Button size="small" type="link" onClick={() => handleTodoAction(record)}>
+                      去处理
+                    </Button>
+                    {record.key && (
+                      <Popconfirm
+                        title="忽略该待办 7 天？"
+                        onConfirm={() => void handleDismissTodo(record)}
+                      >
+                        <Button size="small" type="link">忽略</Button>
+                      </Popconfirm>
+                    )}
+                  </Space>
                 ),
               },
             ]}
@@ -467,6 +515,54 @@ export default function ModuleOverviewTab({
           </Text>
         </Space>
       </Card>
+
+      <Modal
+        title="已忽略的待办"
+        open={dismissedOpen}
+        onCancel={() => setDismissedOpen(false)}
+        footer={null}
+        width={820}
+      >
+        <Table
+          size="small"
+          rowKey="key"
+          pagination={{ pageSize: 10, showSizeChanger: true }}
+          dataSource={overview?.dismissed_todo_items || []}
+          columns={[
+            { title: '事项', dataIndex: 'title', width: 220, ellipsis: true },
+            {
+              title: '说明',
+              dataIndex: 'description',
+              ellipsis: true,
+              render: (value: string) => value || '—',
+            },
+            {
+              title: '忽略人',
+              dataIndex: 'dismissed_by',
+              width: 100,
+            },
+            {
+              title: '到期时间',
+              dataIndex: 'expires_at',
+              width: 160,
+              render: (value: string) => formatTimezone(value),
+            },
+            {
+              title: '操作',
+              width: 80,
+              render: (_, record) => (
+                <Button
+                  size="small"
+                  type="link"
+                  onClick={() => void handleRestoreTodo(record.key)}
+                >
+                  恢复
+                </Button>
+              ),
+            },
+          ]}
+        />
+      </Modal>
     </div>
   )
 }

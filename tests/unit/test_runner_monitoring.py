@@ -6,7 +6,9 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
+from kubernetes_asyncio.client.exceptions import ApiException
 
+import runner_monitoring.collector as collector
 import runner_monitoring.service as runner_service
 from runner_monitoring.alerts import evaluate_alerts
 from runner_monitoring.collector import (
@@ -315,3 +317,93 @@ def test_alerts_use_repository_attribution_and_report_pending_and_stale() -> Non
     assert "runner_pending" in rules
     assert "no_idle_runner" in rules
     assert "queue_backlog" not in rules
+
+
+class _Resolver:
+    def __init__(self, namespaces: list[str]) -> None:
+        self.namespaces = namespaces
+
+    async def get(self) -> list[str]:
+        return list(self.namespaces)
+
+
+@pytest.mark.asyncio
+async def test_runner_list_timeout_falls_back_to_namespaces(monkeypatch: pytest.MonkeyPatch) -> None:
+    runner = {"metadata": {"name": "runner-1", "namespace": "arc-runners"}, "status": {"phase": "Running"}}
+
+    async def cluster_wide(*_args, **_kwargs):
+        raise TimeoutError
+
+    async def namespaced(_api_client, namespace):
+        return [runner] if namespace == "arc-runners" else []
+
+    monkeypatch.setattr(collector, "list_all_ephemeral_runners", cluster_wide)
+    monkeypatch.setattr(collector, "list_ephemeral_runners", namespaced)
+
+    items, warnings = await collector._list_runners(
+        object(),
+        SimpleNamespace(name="A2", namespaces="vllm-project"),
+        _Resolver(["vllm-project", "arc-runners"]),
+    )
+
+    assert items == [runner]
+    assert any("已按命名空间读取" in warning for warning in warnings)
+
+
+@pytest.mark.asyncio
+async def test_runner_list_403_reports_attempted_namespaces(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def forbidden(*_args, **_kwargs):
+        raise ApiException(status=403, reason="Forbidden")
+
+    monkeypatch.setattr(collector, "list_all_ephemeral_runners", forbidden)
+    monkeypatch.setattr(collector, "list_ephemeral_runners", forbidden)
+
+    with pytest.raises(collector.RunnerCollectionError) as exc_info:
+        await collector._list_runners(
+            object(),
+            SimpleNamespace(name="A5", namespaces="vllm-project"),
+            _Resolver(["vllm-project", "arc-runners"]),
+        )
+
+    assert exc_info.value.code == "http_403"
+    assert "已尝试命名空间：vllm-project, arc-runners" in exc_info.value.message
+    assert "EphemeralRunner/AutoscalingRunnerSet" in exc_info.value.message
+
+
+@pytest.mark.asyncio
+async def test_namespace_resolver_discovers_runner_namespace(monkeypatch: pytest.MonkeyPatch) -> None:
+    namespaces = [
+        SimpleNamespace(metadata=SimpleNamespace(name="vllm-project")),
+        SimpleNamespace(metadata=SimpleNamespace(name="arc-runners")),
+        SimpleNamespace(metadata=SimpleNamespace(name="kube-system")),
+    ]
+
+    async def list_namespace(_api_client):
+        return namespaces
+
+    monkeypatch.setattr(collector, "list_namespaces", list_namespace)
+    resolver = collector._NamespaceResolver(
+        object(),
+        SimpleNamespace(name="A5", namespaces="vllm-project"),
+    )
+
+    discovered = await resolver.get()
+
+    assert "vllm-project" in discovered
+    assert "arc-runners" in discovered
+
+
+@pytest.mark.asyncio
+async def test_401_retries_with_kubeconfig_current_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def collect_live(cluster):
+        if cluster.context:
+            raise ApiException(status=401, reason="Unauthorized")
+        return {"instances": [], "pools": [], "warnings": []}
+
+    monkeypatch.setattr(collector, "_collect_cluster_live", collect_live)
+    result = await collector.collect_cluster(
+        SimpleNamespace(name="310P", context="expired-context"),
+        timeout_seconds=5,
+    )
+
+    assert result == {"instances": [], "pools": [], "warnings": []}

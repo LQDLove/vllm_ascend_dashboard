@@ -1,4 +1,4 @@
-﻿"""
+"""
 AI 可信度评估 - 算法评分 + LLM 综合分析
 """
 import json
@@ -33,6 +33,7 @@ class TrustworthinessEvaluator:
     async def evaluate(
         self,
         workflow_id: int,
+        branch: str | None = None,
         evaluation_type: str = "trustworthiness",
         period_start: str | None = None,
         period_end: str | None = None,
@@ -51,6 +52,8 @@ class TrustworthinessEvaluator:
         await self.db.flush()
 
         conditions = [ReleaseBuildRun.workflow_id == workflow_id]
+        if branch:
+            conditions.append(ReleaseBuildRun.branch == branch)
         ps = None
         pe = None
         if period_start:
@@ -79,6 +82,8 @@ class TrustworthinessEvaluator:
         preflight_conditions = [
             ReleasePreflightResult.workflow_id == workflow_id
         ]
+        if branch:
+            preflight_conditions.append(ReleasePreflightResult.branch == branch)
         if ps:
             preflight_conditions.append(ReleasePreflightResult.created_at >= ps)
         if pe:
@@ -146,6 +151,7 @@ class TrustworthinessEvaluator:
 
         evaluation = ReleaseAIEvaluation(
             workflow_id=workflow_id,
+            branch=branch or None,
             evaluation_type=evaluation_type,
             period_start=ps.date() if ps else None,
             period_end=pe.date() if pe else None,

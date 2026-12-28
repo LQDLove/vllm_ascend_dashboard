@@ -790,6 +790,7 @@ export interface ThirdPartyDependencyTreeDiff {
 export interface AIEvaluationSummary {
   id: number
   workflow_id: number
+  branch?: string | null
   evaluation_type: string
   period_start: string | null
   period_end: string | null
@@ -1595,10 +1596,12 @@ export const triggerEvaluation = async (
   periodStart: string | null = null,
   periodEnd: string | null = null,
   modelName: string | null = null,
+  branch: string | null = null,
 ) => {
   const response = await api.post('/release-management/evaluate', null, {
     params: {
       workflow_id: workflowId,
+      branch,
       evaluation_type: evaluationType,
       period_start: periodStart,
       period_end: periodEnd,
@@ -1613,6 +1616,7 @@ export const listEvaluations = async (
   page = 1,
   pageSize = 20,
   filters?: {
+    branch?: string
     evaluation_type?: string
     start_date?: string
     end_date?: string
@@ -1620,6 +1624,7 @@ export const listEvaluations = async (
 ) => {
   const params: Record<string, unknown> = { page, page_size: pageSize }
   if (workflowId) params.workflow_id = workflowId
+  if (filters?.branch) params.branch = filters.branch
   if (filters?.evaluation_type) params.evaluation_type = filters.evaluation_type
   if (filters?.start_date) params.start_date = filters.start_date
   if (filters?.end_date) params.end_date = filters.end_date
@@ -1630,9 +1635,15 @@ export const listEvaluations = async (
   return response.data
 }
 
-export const getLatestEvaluation = async (workflowId: number | null = null) => {
+export const getLatestEvaluation = async (
+  workflowId: number | null = null,
+  evaluationType?: string,
+  branch?: string | null,
+) => {
   const params: Record<string, unknown> = {}
   if (workflowId) params.workflow_id = workflowId
+  if (evaluationType) params.evaluation_type = evaluationType
+  if (branch) params.branch = branch
   const response = await api.get<AIEvaluation>('/release-management/evaluations/latest', {
     params,
   })
@@ -2265,6 +2276,7 @@ export interface ThirdPartyModuleOverview {
     error_message?: string | null
   } | null
   todo_items?: Array<{
+    key?: string
     type: string
     severity: string
     title: string
@@ -2274,6 +2286,20 @@ export interface ThirdPartyModuleOverview {
     run_id?: number | null
   }>
   todo_counts?: Record<string, number>
+  dismissed_todo_count?: number
+  dismissed_todo_items?: Array<{
+    key: string
+    dismissed_by?: string
+    dismissed_at?: string
+    expires_at?: string
+    type?: string
+    severity?: string
+    title?: string
+    description?: string | null
+    target?: string
+    component?: string | null
+    run_id?: number | null
+  }>
   dependency: {
     matrix_total: number
     matrix_status: Record<string, number>
@@ -2307,6 +2333,26 @@ export const getThirdPartyModuleOverview = async (
   const response = await api.get<ThirdPartyModuleOverview>(
     '/release-management/third-party/module-overview',
     { params: { workflow_id: workflowId, branch, days } },
+  )
+  return response.data
+}
+
+export const dismissThirdPartyOverviewTodo = async (
+  key: string,
+  ttlDays = 7,
+  item?: NonNullable<ThirdPartyModuleOverview['todo_items']>[number],
+) => {
+  const response = await api.post(
+    '/release-management/third-party/module-overview/dismiss-todo',
+    { key, ttl_days: ttlDays, item },
+  )
+  return response.data
+}
+
+export const restoreThirdPartyOverviewTodo = async (key: string) => {
+  const response = await api.post(
+    '/release-management/third-party/module-overview/restore-todo',
+    { key },
   )
   return response.data
 }

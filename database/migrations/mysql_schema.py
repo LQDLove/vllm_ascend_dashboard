@@ -71,10 +71,16 @@ TABLE_COLUMN_MIGRATIONS = {
         "processing_time": "TIMESTAMP NULL",
         "closure_time": "TIMESTAMP NULL",
     },
+    "release_ai_evaluations": {
+        "branch": "VARCHAR(255) NULL",
+    },
 }
 INDEX_MIGRATIONS = {
     "ci_jobs": {"ix_ci_jobs_processing_status": "processing_status"},
     "test_cases": {"ix_test_cases_is_flaky_manual": "is_flaky_manual"},
+    "release_ai_evaluations": {
+        "ix_release_ai_evaluations_branch": "branch",
+    },
 }
 
 # 唯一索引替换：drop 旧索引后 add 带新列的唯一索引（幂等——缺列先由

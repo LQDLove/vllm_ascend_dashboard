@@ -3,6 +3,7 @@ import { Alert, Button, Progress, Space, Statistic, Table, Tooltip, Typography, 
 import type { ColumnsType } from 'antd/es/table'
 import { DownloadOutlined, ReloadOutlined, ThunderboltOutlined } from '@ant-design/icons'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from 'react-router-dom'
 import { LoadingState, RefreshProgress } from '../../components/LoadingFeedback'
 import {
   getRunnerCrdSample,
@@ -116,6 +117,22 @@ export default function CollectionTab({
         return <Text type="secondary">-</Text>
       },
     },
+    {
+      title: '处理',
+      key: 'action',
+      width: 150,
+      render: (_, record) => {
+        if (!['failed', 'stale', 'partial'].includes(record.status)) return <Text type="secondary">-</Text>
+        const error = record.error || ''
+        const label = error.includes('（401）')
+          ? '更新 kubeconfig'
+          : error.includes('（403）')
+            ? '检查权限 / 命名空间'
+            : '查看集群配置'
+        if (!canRefresh) return <Text type="secondary">需管理员处理</Text>
+        return <Link to="/admin/resource-dashboard-config">{label}</Link>
+      },
+    },
   ]
 
   const qualityColor = (value: number) => (value >= 95 ? palette.success : value >= 80 ? palette.warning : palette.danger)
@@ -193,7 +210,7 @@ export default function CollectionTab({
                     size="small"
                     dataSource={health}
                     columns={columns}
-                    scroll={health.length > 0 ? { x: 1180 } : undefined}
+                    scroll={health.length > 0 ? { x: 1320 } : undefined}
                     pagination={false}
                     locale={{ emptyText: '未配置已启用的 Kubernetes 集群' }}
                   />

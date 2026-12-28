@@ -50,6 +50,14 @@ async def list_nodes(api_client: ApiClient):
     return response.items
 
 
+async def list_namespaces(api_client: ApiClient):
+    """List namespaces so runner collection can fall back to namespace scope."""
+
+    api = CoreV1Api(api_client)
+    response = await api.list_namespace(_request_timeout=15)
+    return response.items
+
+
 async def list_pods(api_client: ApiClient, namespaces: list[str] | None, label_selector: str | None):
     api = CoreV1Api(api_client)
     if namespaces:

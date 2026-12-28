@@ -9,6 +9,49 @@
   font-weight: 500;
 }
 
+.third-party-tab .tp-subtabs-panel {
+  margin-block-start: 4px;
+  padding: 8px 14px 14px;
+  border: 1px solid var(--border-subtle, var(--hairline));
+  border-radius: var(--radius-md, 12px);
+  background: var(--surface-subtle, color-mix(in srgb, var(--bg-primary) 94%, var(--brand-500) 6%));
+}
+
+.third-party-tab .tp-subtabs-caption {
+  margin-block-end: 2px;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+
+.third-party-tab .tp-subtabs-segmented {
+  display: inline-flex;
+  max-width: 100%;
+  overflow-x: auto;
+  padding: 4px;
+  border-radius: var(--radius-md, 12px);
+  background: var(--surface-hover, rgba(15, 23, 42, 0.06));
+}
+
+.third-party-tab .tp-subtabs-segmented .ant-segmented-item-label {
+  min-height: 36px;
+  line-height: 36px;
+  padding-inline: 18px;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.third-party-tab .tp-subtabs-segmented .ant-segmented-item-selected {
+  color: var(--brand-700, var(--brand-600));
+  font-weight: 600;
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--brand-600) 18%, transparent);
+}
+
+.third-party-tab .tp-subtab-content {
+  margin-block-start: 14px;
+}
+
 .third-party-tab .ws-kpi-item--brand {
   --ws-kpi-value-color: var(--brand-text, var(--brand-700));
 }

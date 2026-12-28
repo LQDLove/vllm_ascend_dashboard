@@ -17,6 +17,7 @@ _SOURCE_ORDER = {
     "blue_swr": 10,
     "green_harbor": 20,
     "atlas_swr": 30,
+    "presmoke_swr": 35,
     "quay": 40,
     "daocloud": 50,
     "nju": 60,
@@ -67,7 +68,18 @@ def build_image_sources(
     ]
     sources: dict[str, dict[str, Any]] = {}
     blue_present = False
+    presmoke_present = False
     for repository in repositories:
+        if "-presmoke" in repository:
+            presmoke_present = True
+            sources["presmoke_swr"] = _source(
+                "presmoke_swr",
+                "预冒烟 SWR（-presmoke）",
+                repository,
+                tag,
+                internal=True,
+            )
+            continue
         if BLUE_SWR_REPO in repository:
             blue_present = True
             sources["blue_swr"] = _source(
@@ -119,7 +131,7 @@ def build_image_sources(
             tag,
             internal=True,
         )
-    if str(image.get("layer") or "").lower() == "nightly":
+    if str(image.get("layer") or "").lower() == "nightly" and not presmoke_present:
         for key, label, repository in PUBLIC_MIRRORS:
             sources.setdefault(
                 key,

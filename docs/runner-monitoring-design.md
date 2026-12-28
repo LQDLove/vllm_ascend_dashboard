@@ -323,11 +323,14 @@ runner_alert_events(
 ### 12.3 采集稳定性
 
 - 同一时刻只执行一次采集，多个接口共享采集结果；默认缓存 15 秒，可通过 `RUNNER_COLLECTION_CACHE_SECONDS` 调整。
-- 单个集群采集超时由 `RUNNER_COLLECTION_TIMEOUT_SECONDS` 控制，默认 45 秒。集群之间并发采集，Runner、Pod 与 AutoscalingRunnerSet 读取也并发执行。
+- 单个集群采集超时由 `RUNNER_COLLECTION_TIMEOUT_SECONDS` 控制，默认 90 秒。集群之间并发采集，Runner、Pod 与 AutoscalingRunnerSet 的集群级读取也并发执行。集群级读取在 25 秒内未完成或返回 403 时，会按命名空间并发重试。
+- 命名空间候选包含集群配置中的 `namespaces`、kubeconfig 可访问的 Runner 相关命名空间，以及 `arc-runners`、`actions-runner-system`、`arc-systems`。命名空间级读取使用的凭据只需具备对应命名空间的 `list` 权限。
+- 集群级 Runner 列表返回 401 且配置了 `context` 时，会使用 kubeconfig 的当前 context 再尝试一次。仍然返回 401 时，需要管理员在「资源看板配置」中更新 kubeconfig。
 - 集群失败后进入 60 秒退避窗口，避免每次页面刷新重复等待超时。退避时长可通过 `RUNNER_COLLECTION_FAILURE_COOLDOWN_SECONDS` 调整。
 - 每次成功采集写入 `runner_collection_snapshots`。集群临时超时或凭据失效时返回最近一次成功数据，并标注为 `stale`；没有历史快照时才标记为 `failed`。
 - Pod 或 AutoscalingRunnerSet 读取失败时返回 Runner 实例，并在集群健康信息中标记 `partial` 与对应字段警告。
 - 集群缺少 `EphemeralRunner` CRD 时按零个 Runner 处理，不视为采集失败。
+- 采集失败信息会给出对应处理入口：401 更新 kubeconfig，403 检查集群级 list 权限或在集群配置中加入 Runner 所在命名空间。
 
 ### 12.4 接口与任务
 

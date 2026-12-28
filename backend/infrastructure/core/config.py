@@ -109,7 +109,7 @@ class Settings(BaseSettings):
     # Runner collection is expensive and depends on remote Kubernetes APIs.
     # Short-lived single-flight caching plus last-known persistence keeps page
     # reads responsive while a slow cluster is timing out.
-    RUNNER_COLLECTION_TIMEOUT_SECONDS: int = 45
+    RUNNER_COLLECTION_TIMEOUT_SECONDS: int = 90
     RUNNER_COLLECTION_CACHE_SECONDS: int = 15
     RUNNER_COLLECTION_FAILURE_COOLDOWN_SECONDS: int = 60
 

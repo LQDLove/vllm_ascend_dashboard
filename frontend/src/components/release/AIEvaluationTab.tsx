@@ -25,6 +25,7 @@ import {
 import {
   ClockCircleOutlined,
   CodeOutlined,
+  DownloadOutlined,
   EyeOutlined,
   PlayCircleOutlined,
   ReloadOutlined,
@@ -35,14 +36,18 @@ import {
   listEvaluations,
   getLatestEvaluation,
   getEvaluationDetail,
+  getThirdPartyBranches,
+  getThirdPartyModuleOverview,
   trustLevelLabel,
   type AIEvaluationSummary,
   type AIEvaluation,
+  type ThirdPartyModuleOverview,
   type Workflow,
 } from '../../services/releaseManagement'
 import { useChartPalette, type ChartPalette } from '../../utils/chartPalette'
 import { getLLMProviders, type LLMProvider } from '../../services/dailySummary'
 import { LoadingRing, LoadingState, RefreshProgress } from '../LoadingFeedback'
+import './AIEvaluationTab.css'
 
 const { Text, Paragraph } = Typography
 const { RangePicker } = DatePicker
@@ -146,32 +151,24 @@ function GaugeChart({ score, size = 'normal' }: { score: number | null; size?: '
 /* ===================== 评估触发区 ===================== */
 
 interface TriggerFormValues {
-  workflow_id: number | undefined
   evaluation_type: string
   date_range: [Dayjs | null, Dayjs | null] | null
   model_name: string | undefined
 }
 
 function TriggerFormSelector({
-  onTrigger, triggerLoading, defaultWorkflow, workflows, defaultRange, onWorkflowChange, disabled,
+  onTrigger, triggerLoading, defaultRange, evaluationType, onEvaluationTypeChange, disabled,
 }: {
   onTrigger: (v: TriggerFormValues) => void
   triggerLoading: boolean
-  defaultWorkflow: number | null
-  workflows: Workflow[]
   defaultRange: [Dayjs | null, Dayjs | null]
-  onWorkflowChange: (id: number | undefined) => void
+  evaluationType: string
+  onEvaluationTypeChange: (value: string) => void
   disabled?: boolean
 }) {
-  const [wfId, setWorkflowId] = useState<number | undefined>(defaultWorkflow ?? undefined)
-  const [evalType, setEvalType] = useState('trustworthiness')
   const [dateRange, setDateRange] = useState<[Dayjs | null, Dayjs | null] | null>(defaultRange ?? null)
   const [modelName, setModelName] = useState<string | undefined>(undefined)
   const [llmProviders, setLlmProviders] = useState<LLMProvider[]>([])
-
-  useEffect(() => {
-    setWorkflowId(defaultWorkflow ?? undefined)
-  }, [defaultWorkflow])
 
   useEffect(() => {
     getLLMProviders().then(setLlmProviders).catch(() => setLlmProviders([]))
@@ -182,22 +179,7 @@ function TriggerFormSelector({
   return (
     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
       <Space wrap size={12}>
-        <Select
-          value={wfId}
-          onChange={(v) => { setWorkflowId(v); onWorkflowChange(v) }}
-          style={{ width: 220 }}
-          placeholder="选择工作流"
-          showSearch
-          filterOption={(input, option) =>
-            String(option?.label ?? '').toLowerCase().includes(input.toLowerCase())
-          }
-          optionFilterProp="label"
-        >
-          {workflows.map((w) => (
-            <Option key={w.id} value={w.id} label={w.workflow_name}>{w.workflow_name}</Option>
-          ))}
-        </Select>
-        <Select value={evalType} onChange={setEvalType} style={{ width: 140 }}>
+        <Select value={evaluationType} onChange={onEvaluationTypeChange} style={{ width: 160 }}>
           <Option value="trustworthiness">可信度评估</Option>
           <Option value="release_readiness">发布就绪评估</Option>
         </Select>
@@ -222,8 +204,7 @@ function TriggerFormSelector({
         loading={triggerLoading}
         disabled={disabled}
         onClick={() => onTrigger({
-          workflow_id: wfId,
-          evaluation_type: evalType,
+          evaluation_type: evaluationType,
           date_range: dateRange,
           model_name: modelName,
         })}
@@ -426,6 +407,7 @@ function LatestEvaluationPanel({
                 }[ev.evaluation_type] || ev.evaluation_type}
               </Descriptions.Item>
               <Descriptions.Item label="工作流">{workflowName}</Descriptions.Item>
+              <Descriptions.Item label="分支">{ev.branch || '未区分分支'}</Descriptions.Item>
               <Descriptions.Item label="覆盖次数">
                 <span style={{ fontVariantNumeric: 'tabular-nums' }}>{ev.run_count} 次</span>
               </Descriptions.Item>
@@ -640,9 +622,11 @@ function LatestEvaluationPanel({
 /* ===================== 历史评估列表 ===================== */
 
 function HistoryTable({
-  workflowId, reloadKey, workflows,
+  workflowId, branch, evaluationType, reloadKey, workflows,
 }: {
   workflowId: number | null
+  branch: string | null
+  evaluationType: string
   onEvalClick: (ev: AIEvaluationSummary) => void
   reloadKey: number
   workflows: Workflow[]
@@ -650,32 +634,43 @@ function HistoryTable({
   const [loading, setLoading] = useState(false)
   const [evaluations, setEvaluations] = useState<AIEvaluationSummary[]>([])
   const [total, setTotal] = useState(0)
-  const [pageState, setPageState] = useState<{ workflowId: number | null; page: number }>({
+  const [pageState, setPageState] = useState<{ workflowId: number | null; branch: string | null; evaluationType: string; page: number }>({
     workflowId,
+    branch,
+    evaluationType,
     page: 1,
   })
   const [pageSize, setPageSize] = useState(20)
-  const [evalTypeFilter, setEvalTypeFilter] = useState<string | undefined>()
   const [dateRangeFilter, setDateRangeFilter] = useState<[Dayjs | null, Dayjs | null] | null>(null)
+  const [exporting, setExporting] = useState(false)
   const [viewingEv, setViewingEv] = useState<AIEvaluationSummary | null>(null)
   const [viewLoading, setViewLoading] = useState(false)
   const [viewDetail, setViewDetail] = useState<AIEvaluation | null>(null)
   const [jsonModalVisible, setJsonModalVisible] = useState(false)
   const [jsonText, setJsonText] = useState('')
   const [drawerKey, setDrawerKey] = useState(0)
+  const [selectedEvalKeys, setSelectedEvalKeys] = useState<number[]>([])
+  const [compareOpen, setCompareOpen] = useState(false)
+  const [compareLoading, setCompareLoading] = useState(false)
+  const [compareData, setCompareData] = useState<AIEvaluation[]>([])
   const requestIdRef = useRef(0)
 
-  const page = pageState.workflowId === workflowId ? pageState.page : 1
+  const page = pageState.workflowId === workflowId
+    && pageState.branch === branch
+    && pageState.evaluationType === evaluationType
+    ? pageState.page
+    : 1
   const setPage = useCallback((nextPage: number) => {
-    setPageState({ workflowId, page: nextPage })
-  }, [workflowId])
+    setPageState({ workflowId, branch, evaluationType, page: nextPage })
+  }, [workflowId, branch, evaluationType])
 
   const loadData = useCallback(async () => {
     const reqId = ++requestIdRef.current
     setLoading(true)
     try {
       const result = await listEvaluations(workflowId, page, pageSize, {
-        evaluation_type: evalTypeFilter,
+        branch: branch || undefined,
+        evaluation_type: evaluationType,
         start_date: dateRangeFilter?.[0]?.format('YYYY-MM-DD'),
         end_date: dateRangeFilter?.[1]?.format('YYYY-MM-DD'),
       })
@@ -691,11 +686,15 @@ function HistoryTable({
         setLoading(false)
       }
     }
-  }, [workflowId, page, pageSize, evalTypeFilter, dateRangeFilter])
+  }, [workflowId, branch, page, pageSize, evaluationType, dateRangeFilter])
 
   useEffect(() => {
     void loadData()
   }, [loadData, reloadKey])
+
+  useEffect(() => {
+    setSelectedEvalKeys([])
+  }, [workflowId, branch, evaluationType])
 
   const handleViewReport = async (record: AIEvaluationSummary) => {
     setViewingEv(record)
@@ -727,6 +726,89 @@ function HistoryTable({
     }
   }
 
+  const handleExportHistory = async () => {
+    setExporting(true)
+    try {
+      const rows: AIEvaluationSummary[] = []
+      let pageNo = 1
+      let total = 0
+      for (let i = 0; i < 20; i += 1) {
+        const result = await listEvaluations(workflowId, pageNo, 100, {
+          branch: branch || undefined,
+          evaluation_type: evaluationType,
+          start_date: dateRangeFilter?.[0]?.format('YYYY-MM-DD'),
+          end_date: dateRangeFilter?.[1]?.format('YYYY-MM-DD'),
+        })
+        rows.push(...result.evaluations)
+        total = result.total
+        if (rows.length >= total || result.evaluations.length < 100) break
+        pageNo += 1
+      }
+      const escape = (value: unknown) => `"${String(value ?? '').replace(/"/g, '""')}"`
+      const csvRows: unknown[][] = [
+        [
+          'ID',
+          '评估类型',
+          '工作流',
+          '分支',
+          '评估周期开始',
+          '评估周期结束',
+          '可信度评分',
+          '信任等级',
+          '可上线',
+          '覆盖次数',
+          '模型',
+          '生成人',
+          '生成时间',
+        ],
+        ...rows.map((row) => [
+          row.id,
+          row.evaluation_type === 'release_readiness' ? '发布就绪评估' : '可信度评估',
+          workflows.find((item) => item.id === row.workflow_id)?.workflow_name || `#${row.workflow_id}`,
+          row.branch || '未区分分支',
+          row.period_start || '',
+          row.period_end || '',
+          row.trust_score ?? '',
+          row.trust_level || '',
+          row.production_ready ? '是' : '否',
+          row.run_count,
+          row.llm_model || '',
+          row.generated_by || '',
+          row.generated_at || '',
+        ]),
+      ]
+      const csv = csvRows.map((row) => row.map(escape).join(',')).join('\n')
+      const blob = new Blob([`\ufeff${csv}`], { type: 'text/csv;charset=utf-8;' })
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `ai_evaluations_${evaluationType}_${new Date().toISOString().slice(0, 10)}.csv`
+      link.click()
+      URL.revokeObjectURL(url)
+      message.success(`已导出 ${rows.length} 条评估记录`)
+    } catch {
+      message.error('导出评估历史失败')
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  const handleCompare = async () => {
+    if (selectedEvalKeys.length !== 2) return
+    setCompareLoading(true)
+    try {
+      const [first, second] = await Promise.all(
+        selectedEvalKeys.map((id) => getEvaluationDetail(id)),
+      )
+      setCompareData([first, second])
+      setCompareOpen(true)
+    } catch {
+      message.error('加载对比评估详情失败')
+    } finally {
+      setCompareLoading(false)
+    }
+  }
+
   const columns = [
     {
       title: 'ID',
@@ -747,6 +829,13 @@ function HistoryTable({
       width: 180,
       ellipsis: true,
       render: (v: number) => workflows.find((item) => item.id === v)?.workflow_name || `#${v}`,
+    },
+    {
+      title: '分支',
+      dataIndex: 'branch',
+      width: 120,
+      ellipsis: true,
+      render: (v: string | null) => v || '未区分分支',
     },
     {
       title: '评估周期',
@@ -839,20 +928,9 @@ function HistoryTable({
             </h2>
           </div>
           <div className="ws-section-actions">
-            <Select
-              allowClear
-              placeholder="全部类型"
-              value={evalTypeFilter}
-              onChange={(value) => {
-                setEvalTypeFilter(value)
-                setPage(1)
-              }}
-              style={{ width: 150 }}
-              options={[
-                { value: 'trustworthiness', label: '可信度评估' },
-                { value: 'release_readiness', label: '发布就绪评估' },
-              ]}
-            />
+            <Tag color="blue">
+              {evaluationType === 'release_readiness' ? '发布就绪评估' : '可信度评估'}
+            </Tag>
             <RangePicker
               value={dateRangeFilter}
               onChange={(value) => {
@@ -861,6 +939,21 @@ function HistoryTable({
               }}
               style={{ width: 260 }}
             />
+            <Button
+              icon={<DownloadOutlined />}
+              loading={exporting}
+              onClick={() => void handleExportHistory()}
+            >
+              导出 CSV
+            </Button>
+            <Button
+              icon={<EyeOutlined />}
+              loading={compareLoading}
+              disabled={selectedEvalKeys.length !== 2}
+              onClick={() => void handleCompare()}
+            >
+              对比所选（{selectedEvalKeys.length}/2）
+            </Button>
             <Button icon={<ReloadOutlined />} onClick={() => { void loadData() }}>
               刷新
             </Button>
@@ -874,6 +967,15 @@ function HistoryTable({
               size="small"
               loading={loading}
               scroll={{ x: 'max-content' }}
+              rowSelection={{
+                selectedRowKeys: selectedEvalKeys,
+                onChange: (keys) => {
+                  setSelectedEvalKeys((keys as number[]).slice(-2))
+                },
+                getCheckboxProps: (record) => ({
+                  disabled: selectedEvalKeys.length >= 2 && !selectedEvalKeys.includes(record.id),
+                }),
+              }}
               pagination={{
                 current: page,
                 pageSize,
@@ -894,9 +996,10 @@ function HistoryTable({
       {/* View report drawer */}
       <Drawer
         title="评估报告详情"
+        className="release-eval-drawer"
         open={!!viewDetail}
         onClose={() => setViewDetail(null)}
-        width={800}
+        width="min(1320px, calc(100vw - 32px))"
         destroyOnHidden
       >
         {viewDetail && (
@@ -921,6 +1024,49 @@ function HistoryTable({
           {jsonText}
         </pre>
       </Modal>
+
+      <Modal
+        title="评估结果对比"
+        open={compareOpen}
+        onCancel={() => setCompareOpen(false)}
+        footer={null}
+        width={1280}
+        styles={{ body: { maxHeight: '74vh', overflowY: 'auto' } }}
+      >
+        {compareData.length === 2 && (
+          <Space direction="vertical" size={12} style={{ width: '100%' }}>
+            <Space wrap>
+              <Tag color="blue">#{compareData[0].id}</Tag>
+              <Tag color="purple">#{compareData[1].id}</Tag>
+              <Text>
+                评分差值：
+                {compareData[0].trust_score != null && compareData[1].trust_score != null
+                  ? `${(compareData[1].trust_score - compareData[0].trust_score).toFixed(1)}`
+                  : '—'}
+              </Text>
+              <Text>
+                覆盖次数差值：
+                {compareData[1].run_count - compareData[0].run_count}
+              </Text>
+            </Space>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+              {compareData.map((item) => (
+                <div key={item.id}>
+                  <Text strong style={{ display: 'block', marginBottom: 8 }}>
+                    #{item.id} · {item.evaluation_type === 'release_readiness' ? '发布就绪评估' : '可信度评估'}
+                  </Text>
+                  <LatestEvaluationPanel
+                    evaluation={item}
+                    reloadKey={0}
+                    workflows={workflows}
+                    compact
+                  />
+                </div>
+              ))}
+            </div>
+          </Space>
+        )}
+      </Modal>
     </>
   )
 }
@@ -930,41 +1076,68 @@ function HistoryTable({
 interface AIEvaluationTabProps {
   selectedIds: number[] | null
   workflows: Workflow[]
+  selectedWorkflowId?: number | null
+  onWorkflowChange?: (id: number | null) => void
+  selectedBranch?: string | null
+  onBranchChange?: (branch: string | null) => void
 }
 
 interface PendingEvaluationTask {
   taskId: string | number
   workflowId: number
+  branch: string | null
   previousEvalId: number | null
   previousGeneratedAt: string | null
   targetEvalId: number | null
+  evaluationType: string
 }
 
-export default function AIEvaluationTab({ selectedIds, workflows }: AIEvaluationTabProps) {
+export default function AIEvaluationTab({
+  selectedIds,
+  workflows,
+  selectedWorkflowId,
+  onWorkflowChange,
+  selectedBranch,
+  onBranchChange,
+}: AIEvaluationTabProps) {
   const [latest, setLatest] = useState<AIEvaluation | null>(null)
   const [latestLoading, setLatestLoading] = useState(false)
   const [latestError, setLatestError] = useState<string | null>(null)
+  const [dataOverview, setDataOverview] = useState<ThirdPartyModuleOverview | null>(null)
+  const [branchOptions, setBranchOptions] = useState<string[]>([])
   const [reloadKey, setReloadKey] = useState(0)
   const [triggerLoading, setTriggerLoading] = useState(false)
   const [pendingTask, setPendingTask] = useState<PendingEvaluationTask | null>(null)
-  const [aiWorkflowId, setAiWorkflowIdState] = useState<number | null>(selectedIds?.[0] ?? null)
+  const [internalWorkflowId, setInternalWorkflowId] = useState<number | null>(selectedIds?.[0] ?? null)
+  const [evalType, setEvalType] = useState('trustworthiness')
   const latestRequestIdRef = useRef(0)
+  const aiWorkflowId = selectedWorkflowId !== undefined
+    ? selectedWorkflowId
+    : internalWorkflowId
 
   const setAiWorkflowId = (id: number | undefined) => {
-    setAiWorkflowIdState(id ?? null)
+    const next = id ?? null
+    if (onWorkflowChange) onWorkflowChange(next)
+    else setInternalWorkflowId(next)
   }
 
   // Sync with external selection when it changes
   useEffect(() => {
-    setAiWorkflowIdState(selectedIds?.[0] ?? null)
-  }, [selectedIds])
+    if (selectedWorkflowId === undefined) {
+      setInternalWorkflowId(selectedIds?.[0] ?? null)
+    }
+  }, [selectedIds, selectedWorkflowId])
 
-  const loadLatest = useCallback(async (targetWorkflowId: number | null = aiWorkflowId) => {
+  const loadLatest = useCallback(async (
+    targetWorkflowId: number | null = aiWorkflowId,
+    targetType: string = evalType,
+    targetBranch: string | null = selectedBranch ?? null,
+  ) => {
     const reqId = ++latestRequestIdRef.current
     setLatestLoading(true)
     setLatestError(null)
     try {
-      const data = await getLatestEvaluation(targetWorkflowId)
+      const data = await getLatestEvaluation(targetWorkflowId, targetType, targetBranch)
       if (latestRequestIdRef.current !== reqId) return null
       setLatest(data ?? null)
       return data ?? null
@@ -978,13 +1151,46 @@ export default function AIEvaluationTab({ selectedIds, workflows }: AIEvaluation
         setLatestLoading(false)
       }
     }
-  }, [aiWorkflowId])
+  }, [aiWorkflowId, evalType, selectedBranch])
 
   useEffect(() => {
     setLatest(null)
     setLatestError(null)
-    void loadLatest(aiWorkflowId)
-  }, [aiWorkflowId, loadLatest])
+    void loadLatest(aiWorkflowId, evalType, selectedBranch ?? null)
+  }, [aiWorkflowId, evalType, selectedBranch, loadLatest])
+
+  const loadDataOverview = useCallback(async () => {
+    if (!aiWorkflowId) {
+      setDataOverview(null)
+      return
+    }
+    try {
+      setDataOverview(await getThirdPartyModuleOverview(aiWorkflowId, selectedBranch || undefined, 30))
+    } catch {
+      setDataOverview(null)
+    }
+  }, [aiWorkflowId, selectedBranch])
+
+  useEffect(() => {
+    void loadDataOverview()
+  }, [loadDataOverview, reloadKey])
+
+  useEffect(() => {
+    if (!aiWorkflowId) {
+      setBranchOptions([])
+      return
+    }
+    let cancelled = false
+    getThirdPartyBranches(aiWorkflowId)
+      .then((result) => {
+        if (cancelled) return
+        setBranchOptions((result.branches || []).map((item) => item.name))
+      })
+      .catch(() => {
+        if (!cancelled) setBranchOptions([])
+      })
+    return () => { cancelled = true }
+  }, [aiWorkflowId])
 
   // Poll cleanly while an async evaluation is running; pause when tab hidden, stop on completion/unmount.
   useEffect(() => {
@@ -1009,7 +1215,11 @@ export default function AIEvaluationTab({ selectedIds, workflows }: AIEvaluation
     const pollOnce = async () => {
       if (cancelled || document.visibilityState === 'hidden') return
       attempts += 1
-      const data = await loadLatest(pendingTask.workflowId)
+      const data = await loadLatest(
+        pendingTask.workflowId,
+        pendingTask.evaluationType,
+        pendingTask.branch,
+      )
       if (cancelled) return
 
       const isCompleted = Boolean(
@@ -1057,24 +1267,29 @@ export default function AIEvaluationTab({ selectedIds, workflows }: AIEvaluation
   }, [pendingTask, loadLatest])
 
   const handleTrigger = async (v: TriggerFormValues) => {
-    if (!v.workflow_id) { message.warning('请选择工作流'); return }
+    const workflowId = aiWorkflowId
+    const branch = selectedBranch ?? null
+    if (!workflowId) { message.warning('请先在上下文区选择工作流'); return }
     const periodStart = v.date_range?.[0]?.toISOString() ?? null
     const periodEnd = v.date_range?.[1]?.toISOString() ?? null
-    const prevEvalId = latest?.workflow_id === v.workflow_id ? latest.id : null
-    const prevGeneratedAt = latest?.workflow_id === v.workflow_id ? latest.generated_at : null
-
-    if (v.workflow_id !== aiWorkflowId) {
-      setAiWorkflowIdState(v.workflow_id)
-    }
+    const prevEvalId = latest?.workflow_id === workflowId
+      && (latest.branch ?? null) === branch
+      ? latest.id
+      : null
+    const prevGeneratedAt = latest?.workflow_id === workflowId
+      && (latest.branch ?? null) === branch
+      ? latest.generated_at
+      : null
 
     setTriggerLoading(true)
     try {
       const result = await triggerEvaluation(
-        v.workflow_id,
+        workflowId,
         v.evaluation_type,
         periodStart,
         periodEnd,
         v.model_name || null,
+        branch,
       )
       const isPendingAsync = result?.trust_score == null
         || result?.status === 'pending'
@@ -1084,10 +1299,12 @@ export default function AIEvaluationTab({ selectedIds, workflows }: AIEvaluation
         message.success(`评估已提交 (任务 ${result?.task_id ?? '-'})，正在后台计算并自动刷新结果`)
         setPendingTask({
           taskId: result?.task_id ?? '-',
-          workflowId: v.workflow_id,
+          workflowId,
+          branch,
           previousEvalId: prevEvalId,
           previousGeneratedAt: prevGeneratedAt,
           targetEvalId: typeof result?.evaluation_id === 'number' ? result.evaluation_id : null,
+          evaluationType: v.evaluation_type,
         })
       } else {
         message.success(
@@ -1095,7 +1312,7 @@ export default function AIEvaluationTab({ selectedIds, workflows }: AIEvaluation
         )
         setPendingTask(null)
         setReloadKey((k) => k + 1)
-        await loadLatest(v.workflow_id)
+        await loadLatest(workflowId, v.evaluation_type, branch)
       }
     } catch (err) {
       message.error(responseErrorText(err) || errorText(err) || '触发评估失败')
@@ -1106,6 +1323,104 @@ export default function AIEvaluationTab({ selectedIds, workflows }: AIEvaluation
 
   return (
     <div className="ws-stack">
+      <section className="ws-command-bar tp-context-bar" aria-label="AI 评估上下文">
+        <div className="ws-command-bar__start">
+          <div className="tp-context-field">
+            <Text strong>工作流</Text>
+            <Select
+              value={aiWorkflowId ?? undefined}
+              onChange={(value) => setAiWorkflowId(value)}
+              className="tp-wf-select"
+              placeholder="选择工作流"
+              showSearch
+              popupMatchSelectWidth={false}
+              filterOption={(input, option) =>
+                String(option?.label ?? '').toLowerCase().includes(input.toLowerCase())
+              }
+              options={workflows.map((workflow) => ({
+                value: workflow.id,
+                label: `${workflow.workflow_name}${workflow.workflow_path ? ` · ${workflow.workflow_path}` : ''}`,
+                name: workflow.workflow_name,
+                path: workflow.workflow_path,
+              }))}
+              optionRender={(option) => {
+                const data = option.data as { name?: string; path?: string }
+                return (
+                  <div>
+                    <div>{data.name || option.label}</div>
+                    <div style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
+                      {data.path || ''}
+                    </div>
+                  </div>
+                )
+              }}
+            />
+          </div>
+          <div className="tp-context-field">
+            <Text strong>分支</Text>
+            <Select
+              value={selectedBranch ?? undefined}
+              onChange={(value) => onBranchChange?.(value ?? null)}
+              allowClear
+              showSearch
+              placeholder="全部分支"
+              style={{ width: 180 }}
+              options={branchOptions.map((name) => ({ value: name, label: name }))}
+            />
+          </div>
+          <Text type="secondary" className="tp-meta-text">
+            AI 评估基于所选工作流和分支的构建记录；未选择分支时汇总全部分支
+          </Text>
+        </div>
+      </section>
+
+      <section className="ws-section-card ws-section-card--compact" aria-label="评估数据来源">
+        <div className="ws-section-header">
+          <div className="ws-section-header__copy">
+            <h3 className="ws-section-title">评估数据来源</h3>
+          </div>
+          <div className="ws-section-actions">
+            <Button size="small" icon={<ReloadOutlined />} onClick={() => void loadDataOverview()}>
+              刷新数据状态
+            </Button>
+          </div>
+        </div>
+        <div className="ws-section-body">
+          {!aiWorkflowId ? (
+            <Text type="secondary">请先选择工作流查看数据来源状态</Text>
+          ) : (
+            <>
+              <Space wrap size={16}>
+                <Tag color={dataOverview?.latest_sync?.status === 'completed' ? 'success' : 'default'}>
+                  最近同步：{dataOverview?.latest_sync
+                    ? `${dataOverview.latest_sync.status || '-'} · ${formatTimezone(dataOverview.latest_sync.completed_at || dataOverview.latest_sync.started_at)}`
+                    : '暂无'}
+                </Tag>
+                <Tag color="blue">
+                  近 30 天构建：{dataOverview?.health.total_runs ?? 0} 次
+                </Tag>
+                <Tag color="green">
+                  成功率：{dataOverview?.health.success_rate == null
+                    ? '—'
+                    : `${(dataOverview.health.success_rate * 100).toFixed(1)}%`}
+                </Tag>
+                <Tag>
+                  快照完整度：{dataOverview?.latest_snapshot?.completeness != null
+                    ? `${Math.round(dataOverview.latest_snapshot.completeness * 100)}%`
+                    : '—'}
+                </Tag>
+                <Tag>
+                  最新构建：{formatTimezone(dataOverview?.latest_run?.created_at)}
+                </Tag>
+              </Space>
+              <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 8 }}>
+                AI 评估基于所选工作流和分支的构建记录生成；未选择分支时汇总全部分支。若最近同步时间较早或快照不完整，建议先同步数据后再触发评估。
+              </Text>
+            </>
+          )}
+        </div>
+      </section>
+
       {/* Trigger Area */}
       <section className="ws-section-card" aria-label="触发评估">
         <div className="ws-section-header">
@@ -1118,10 +1433,9 @@ export default function AIEvaluationTab({ selectedIds, workflows }: AIEvaluation
             onTrigger={(v) => { void handleTrigger(v) }}
             triggerLoading={triggerLoading}
             disabled={triggerLoading || Boolean(pendingTask)}
-            defaultWorkflow={aiWorkflowId}
-            workflows={workflows}
+            evaluationType={evalType}
+            onEvaluationTypeChange={setEvalType}
             defaultRange={[dayjs().subtract(30, 'day'), dayjs()]}
-            onWorkflowChange={setAiWorkflowId}
           />
         </div>
       </section>
@@ -1143,7 +1457,11 @@ export default function AIEvaluationTab({ selectedIds, workflows }: AIEvaluation
           action={
             pendingTask ? (
               <Space size="small">
-                <Button size="small" icon={<ReloadOutlined />} onClick={() => { void loadLatest(pendingTask.workflowId) }}>
+                <Button
+                  size="small"
+                  icon={<ReloadOutlined />}
+                  onClick={() => { void loadLatest(pendingTask.workflowId, pendingTask.evaluationType) }}
+                >
                   立即刷新
                 </Button>
                 <Button size="small" onClick={() => setPendingTask(null)}>
@@ -1180,6 +1498,8 @@ export default function AIEvaluationTab({ selectedIds, workflows }: AIEvaluation
       {/* History Table */}
       <HistoryTable
         workflowId={aiWorkflowId}
+        branch={selectedBranch ?? null}
+        evaluationType={evalType}
         onEvalClick={() => {}}
         reloadKey={reloadKey}
         workflows={workflows}

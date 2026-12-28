@@ -15,6 +15,7 @@ import {
   Popconfirm,
   Progress,
   Row,
+  Segmented,
   Select,
   Space,
   Statistic,
@@ -848,6 +849,8 @@ interface ThirdPartyTabProps {
   selectedIds: number[] | null
   workflows?: Workflow[]
   onOpenAiEvaluation?: () => void
+  onWorkflowChange?: (id: number | undefined) => void
+  onBranchChange?: (branch: string | undefined) => void
 }
 
 function CategoryComponentTable({
@@ -1420,6 +1423,8 @@ function ThirdPartyTab({
   selectedIds,
   workflows: externalWorkflows,
   onOpenAiEvaluation,
+  onWorkflowChange,
+  onBranchChange,
 }: ThirdPartyTabProps) {
   const can = usePermissions()
   const canEditBaseline = can('release.baseline')
@@ -1432,6 +1437,9 @@ function ThirdPartyTab({
   const [wfId, setWfId] = useState<number | undefined>()
   const [activeTab, setActiveTab] = useState('overview')
   const [branch, setBranch] = useState<string | undefined>()
+  useEffect(() => {
+    onBranchChange?.(branch)
+  }, [branch, onBranchChange])
   const [sharedBranches, setSharedBranches] = useState<ThirdPartyBranchInfo[]>([])
   const [sharedBranchSource, setSharedBranchSource] = useState('')
   const [runs, setRuns] = useState<ThirdPartyRunItem[]>([])
@@ -5451,7 +5459,11 @@ function ThirdPartyTab({
             <Text strong>工作流</Text>
             <Select
               value={wfId}
-              onChange={(v) => { setWfId(v); setSelectedRunId(undefined) }}
+              onChange={(v) => {
+                setWfId(v)
+                setSelectedRunId(undefined)
+                onWorkflowChange?.(v)
+              }}
               className="tp-wf-select"
               placeholder="选择工作流"
               showSearch
@@ -5487,12 +5499,21 @@ function ThirdPartyTab({
           </Text>
         </div>
       </section>
-      <Tabs
-        items={tabItems}
-        size="large"
-        activeKey={activeTab}
-        onChange={setActiveTab}
-      />
+      <section className="tp-subtabs-panel" aria-label="三方件监控子视图">
+        <div className="tp-subtabs-caption">三方件监控 · 子视图</div>
+        <Segmented
+          className="tp-subtabs-segmented"
+          value={activeTab}
+          onChange={(value) => setActiveTab(String(value))}
+          options={tabItems.map((item) => ({
+            value: String(item.key),
+            label: item.label,
+          }))}
+        />
+        <div className="tp-subtab-content">
+          {tabItems.find((item) => String(item.key) === activeTab)?.children}
+        </div>
+      </section>
 
       {/* 构建执行选择 Modal */}
       <RunPickerModal

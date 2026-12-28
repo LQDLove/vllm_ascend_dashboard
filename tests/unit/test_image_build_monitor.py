@@ -243,3 +243,21 @@ def test_presmoke_detection_requires_isolated_build_artifact():
         "success",
     )
     assert not _looks_like_presmoke_run({"build-info-image-1-nightly-a3-ubuntu"}, "failure")
+
+
+def test_presmoke_image_only_exposes_isolated_and_atlas_sources():
+    image = {
+        "chip": "A3",
+        "os": "Ubuntu",
+        "layer": "Nightly",
+        "tag": "nightly-ci-main-a3-cann9.1.0-20261227-r123",
+        "repositories": [
+            "swr.cn-north-12.myhuaweicloud.com/base_image/ascend-ci/vllm-ascend-presmoke",
+            "swr.cn-north-12.myhuaweicloud.com/atlas_inference/vllm-ascend",
+        ],
+        "digest": "sha256:" + "d" * 64,
+        "presmoke_published": True,
+    }
+    sources = build_image_sources(image, include_internal=True)
+    assert {item["key"] for item in sources} == {"presmoke_swr", "atlas_swr"}
+    assert all("quay.io" not in item["address"] for item in sources)

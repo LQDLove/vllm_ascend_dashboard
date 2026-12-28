@@ -241,6 +241,7 @@ class ReleaseAIEvaluation(Base):
 
     id = Column(BigInteger, primary_key=True, autoincrement=True)
     workflow_id = Column(BigInteger, ForeignKey("release_workflows.id"), nullable=False, index=True)
+    branch = Column(String(255), nullable=True, index=True)
     evaluation_type = Column(String(50))
     period_start = Column(Date)
     period_end = Column(Date)

@@ -355,6 +355,24 @@ async def seed_demo() -> None:
 
         presmoke_run_id = 990000150
         presmoke_time = build_utc + timedelta(hours=5)
+        presmoke_images = []
+        for image in _demo_images(build_local):
+            if image["layer"] != "Nightly":
+                continue
+            presmoke_image = dict(image)
+            presmoke_image["repositories"] = [
+                "swr.cn-north-12.myhuaweicloud.com/base_image/ascend-ci/vllm-ascend-presmoke"
+            ]
+            published = (
+                image["chip"].upper() in {"A2", "A3"}
+                and image["os"] == "Ubuntu"
+            )
+            if published:
+                presmoke_image["repositories"].append(
+                    "swr.cn-north-12.myhuaweicloud.com/atlas_inference/vllm-ascend"
+                )
+            presmoke_image["presmoke_published"] = published
+            presmoke_images.append(presmoke_image)
         await upsert(
             db,
             ReleaseBuildRun,
@@ -383,12 +401,12 @@ async def seed_demo() -> None:
                 "run_attempt": 1,
             },
             {
-                "status": "unavailable",
+                "status": "presmoke",
                 "is_presmoke": True,
                 "source_branch": "main",
                 "report_url": None,
-                "images": [],
-                "error": "预冒烟（presmoke）隔离构建，不生成正式发布的 build-info 汇总",
+                "images": presmoke_images,
+                "error": None,
                 "fetched_at": now,
             },
         )

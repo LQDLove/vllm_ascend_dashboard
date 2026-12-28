@@ -25,7 +25,6 @@ import {
   Statistic,
   Switch,
   Table,
-  Tabs,
   Tag,
   TimePicker,
   Tooltip,
@@ -83,7 +82,7 @@ import {
   type TargetPayload,
   type TargetRun,
 } from '../services/imageBuildMonitor'
-import ImageBuildArchivePanel, { ImageReferences } from '../components/ImageBuildArchivePanel'
+import { ImageReferences } from '../components/ImageBuildArchivePanel'
 
 const { Text } = Typography
 
@@ -782,7 +781,7 @@ const TargetRunsDrawer = memo(function TargetRunsDrawer({
         open={!!imageRun}
         onCancel={() => setImageRun(null)}
         footer={null}
-        width="min(96vw, 1700px)"
+        width="min(96vw, 1560px)"
         destroyOnClose
       >
         {publicationQuery.isLoading ? (
@@ -797,12 +796,32 @@ const TargetRunsDrawer = memo(function TargetRunsDrawer({
             description={(publicationQuery.error as Error).message}
           />
         ) : publicationQuery.data?.is_presmoke ? (
-          <Alert
-            type="info"
-            showIcon
-            message="预冒烟（presmoke）镜像构建"
-            description="该运行属于 PR 预冒烟隔离构建，不生成正式发布的 build-info 汇总，也不参与归档。"
-          />
+          publicationQuery.data.images.length > 0 ? (
+            <>
+              <Alert
+                type="info"
+                showIcon
+                style={{ marginBottom: 12 }}
+                message="预冒烟（presmoke）镜像构建"
+                description={
+                  publicationQuery.data.images.some((image) => image.presmoke_published)
+                    ? '部分或全部镜像通过 --publish 额外推送到 atlas_inference 的唯一标签，不会覆盖正式 nightly 稳定标签；该运行不参与正式日构建归档。'
+                    : '镜像仅推送到 -presmoke 隔离仓库，不覆盖正式 nightly 标签，也不参与正式日构建归档。'
+                }
+              />
+              <ImageReferences images={publicationQuery.data.images} singleLine />
+            </>
+          ) : (
+            <Alert
+              type="info"
+              showIcon
+              message="预冒烟（presmoke）镜像构建"
+              description={
+                publicationQuery.data.error
+                || '该运行属于 PR 预冒烟隔离构建，不参与正式日构建归档。'
+              }
+            />
+          )
         ) : publicationQuery.data?.status !== 'published' ? (
           <Alert
             type="warning"
@@ -1447,7 +1466,6 @@ export default function ImageBuildMonitor() {
   const [alertType, setAlertType] = useState<string | undefined>()
   const [alertPage, setAlertPage] = useState(1)
   const [alertPageSize, setAlertPageSize] = useState(5)
-  const [activeTab, setActiveTab] = useState('overview')
   const [expandedTargetIds, setExpandedTargetIds] = useState<Array<string | number | bigint>>([])
   const [alertDateRange, setAlertDateRange] = useState<
     [dayjs.Dayjs | null, dayjs.Dayjs | null] | null
@@ -2121,20 +2139,6 @@ export default function ImageBuildMonitor() {
         </Space>
       </div>
 
-      <Tabs
-        activeKey={activeTab}
-        onChange={setActiveTab}
-        items={[
-          {
-            key: 'overview',
-            label: '总览',
-            children: <ImageBuildArchivePanel days={days} mode="overview" />,
-          },
-          {
-            key: 'monitor',
-            label: '监控',
-            children: (
-              <>
       {overviewQuery.isError && (
         <Alert type="error" showIcon style={{ marginBottom: 16 }} message="监控概览加载失败"
           action={<Button size="small" onClick={() => overviewQuery.refetch()}>重试</Button>} />
@@ -2377,16 +2381,6 @@ export default function ImageBuildMonitor() {
           />
         </div>
       </Card>
-              </>
-            ),
-          },
-          {
-            key: 'archives',
-            label: '镜像归档',
-            children: <ImageBuildArchivePanel days={days} mode="archives" />,
-          },
-        ]}
-      />
 
       <Modal
         title={

@@ -242,6 +242,7 @@ export interface MonitorPublicationImage {
   stable_tag?: string | null
   stable_refs?: string[]
   sources?: ImageSource[]
+  presmoke_published?: boolean
 }
 
 export interface ImageSource {
@@ -342,6 +343,11 @@ export interface ArchiveRecord {
   images: MonitorPublicationImage[]
   smoke_summary: LineageSmokeRun[]
   archived_at: string | null
+}
+
+export interface ImageBuildHistoryItem {
+  group: LineageGroup
+  batch: LineageBatch
 }
 
 export const getGithubStatus = async (): Promise<GithubStatus> => {
@@ -472,6 +478,20 @@ export const listArchives = async (params?: {
   page_size?: number
 }): Promise<{ total: number; page: number; page_size: number; items: ArchiveRecord[] }> => {
   const { data } = await api.get('/image-build-monitor/archives', { params })
+  return data
+}
+
+export const getImageBuildHistory = async (params?: {
+  page?: number
+  page_size?: number
+  days_back?: number
+}): Promise<{
+  total: number
+  page: number
+  page_size: number
+  items: ImageBuildHistoryItem[]
+}> => {
+  const { data } = await api.get('/image-build-monitor/history', { params })
   return data
 }
 

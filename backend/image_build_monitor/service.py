@@ -10,7 +10,9 @@ import json
 import logging
 import re
 from datetime import UTC, date, datetime, timedelta
+from io import BytesIO
 from typing import Any
+from zipfile import BadZipFile, ZipFile
 from zoneinfo import ZoneInfo
 
 from apscheduler.triggers.cron import CronTrigger
@@ -192,6 +194,114 @@ def _looks_like_presmoke_run(
         not any(name.startswith("build-info-run-") for name in artifact_names)
         and any(name.startswith("build-info-image-") for name in artifact_names)
     )
+
+
+_PRESMOKE_OS_LABELS = {"ubuntu": "Ubuntu", "openeuler": "openEuler"}
+_ATLAS_INFERENCE_REPO = (
+    "swr.cn-north-12.myhuaweicloud.com/atlas_inference/vllm-ascend"
+)
+_PATCH_TAG_PATTERN = re.compile(
+    r"Adding patch tag:\s*(\S+?):(\S+)"
+)
+
+
+async def _read_presmoke_images(
+    client: GitHubClient,
+    artifacts: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Parse build-info-image-* reports produced by an isolated presmoke run."""
+    images: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for artifact in artifacts:
+        name = str(artifact.get("name") or "")
+        if (
+            not name.startswith("build-info-image-")
+            or artifact.get("expired")
+            or not artifact.get("id")
+        ):
+            continue
+        try:
+            content = await client.download_artifact(int(artifact["id"]))
+            with ZipFile(BytesIO(content)) as archive:
+                for entry in archive.namelist():
+                    if not entry.endswith(".json"):
+                        continue
+                    info = archive.getinfo(entry)
+                    if info.file_size > 1024 * 1024:
+                        continue
+                    report = json.loads(archive.read(info))
+                    if not isinstance(report, dict):
+                        continue
+                    chip = str(report.get("hardware") or "").upper()
+                    os_name = _PRESMOKE_OS_LABELS.get(
+                        str(report.get("os") or "").lower(),
+                        str(report.get("os") or ""),
+                    )
+                    tag = str(report.get("tag") or "")
+                    digest = str(report.get("digest") or "")
+                    repositories = report.get("repositories")
+                    if (
+                        not chip
+                        or not os_name
+                        or not tag
+                        or not digest.startswith("sha256:")
+                        or not isinstance(repositories, list)
+                    ):
+                        continue
+                    commits = report.get("commits")
+                    images[(chip, os_name, tag)] = {
+                        "chip": chip,
+                        "os": os_name,
+                        "layer": "Nightly",
+                        "repositories": [
+                            str(repo)
+                            for repo in repositories
+                            if isinstance(repo, str) and repo
+                        ],
+                        "tag": tag,
+                        "digest": digest,
+                        "commits": commits if isinstance(commits, dict) else {},
+                    }
+        except (BadZipFile, KeyError, OSError, RuntimeError, ValueError):
+            logger.warning(
+                "Failed to parse presmoke image artifact %s",
+                name,
+                exc_info=True,
+            )
+            continue
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "Failed to download presmoke image artifact %s",
+                name,
+                exc_info=True,
+            )
+            continue
+    return list(images.values())
+
+
+async def _read_published_presmoke_tags(
+    client: GitHubClient,
+    run_id: int,
+) -> set[str]:
+    """Find unique tags that --publish additionally pushed to atlas_inference."""
+    tags: set[str] = set()
+    try:
+        jobs = await client.get_job_list(run_id)
+    except Exception:  # noqa: BLE001
+        return tags
+    for job in jobs:
+        name = str(job.get("name") or "")
+        job_id = job.get("id")
+        if "merge" not in name.lower() or not job_id:
+            continue
+        try:
+            logs = await client.get_job_logs(int(job_id))
+        except Exception:  # noqa: BLE001
+            continue
+        for match in _PATCH_TAG_PATTERN.finditer(logs):
+            repository, tag = match.groups()
+            if "/atlas_inference/vllm-ascend" in repository:
+                tags.add(tag)
+    return tags
 
 
 def _as_utc(value: datetime | None) -> datetime | None:
@@ -797,12 +907,27 @@ class ImageBuildMonitorService:
                 }
                 is_presmoke = _looks_like_presmoke_run(artifact_names, run.status)
                 if is_presmoke:
-                    row.status = "unavailable"
+                    presmoke_images = await _read_presmoke_images(client, artifacts)
+                    published_tags = (
+                        await _read_published_presmoke_tags(client, run_id)
+                        if presmoke_images
+                        else set()
+                    )
+                    for image in presmoke_images:
+                        published = image.get("tag") in published_tags
+                        image["presmoke_published"] = published
+                        if published and _ATLAS_INFERENCE_REPO not in image["repositories"]:
+                            image["repositories"].append(_ATLAS_INFERENCE_REPO)
+                    row.status = "presmoke" if presmoke_images else "unavailable"
                     row.is_presmoke = True
                     row.source_branch = run.branch
                     row.report_url = None
-                    row.images = []
-                    row.error = "预冒烟（presmoke）隔离构建，不生成正式发布的 build-info 汇总"
+                    row.images = _enrich_publication_images(presmoke_images)
+                    row.error = (
+                        None
+                        if presmoke_images
+                        else "未获取到预冒烟（presmoke）镜像构建产物"
+                    )
                     row.fetched_at = now
                     await self.db.flush()
                     return row
@@ -1210,6 +1335,206 @@ class ImageBuildMonitorService:
                 }
             )
         return {"items": items}
+
+    async def get_history(
+        self,
+        *,
+        page: int = 1,
+        page_size: int = 10,
+        days_back: int = 365,
+        include_internal: bool = True,
+    ) -> dict[str, Any]:
+        """Paginated daily image build history, including unarchived batches."""
+        rows = (
+            await self.db.execute(
+                select(ImageBuildMonitorTarget, ReleaseWorkflow)
+                .join(ReleaseWorkflow, ReleaseWorkflow.id == ImageBuildMonitorTarget.release_workflow_id)
+                .order_by(ReleaseWorkflow.repo_name, ReleaseWorkflow.workflow_name)
+            )
+        ).all()
+        builds: list[tuple[ImageBuildMonitorTarget, ReleaseWorkflow]] = []
+        children_by_parent: dict[int, list[tuple[ImageBuildMonitorTarget, ReleaseWorkflow]]] = {}
+        for target, wf in rows:
+            if _infer_target_kind(target, wf) == TARGET_KIND_BUILD:
+                builds.append((target, wf))
+            elif target.parent_target_id:
+                children_by_parent.setdefault(int(target.parent_target_id), []).append((target, wf))
+
+        now = datetime.now(UTC)
+        start = now - timedelta(days=max(int(days_back), 1))
+        entries: list[dict[str, Any]] = []
+        for build_target, build_wf in builds:
+            children = children_by_parent.get(int(build_target.id), [])
+            runs = (
+                await self.db.execute(
+                    select(ReleaseBuildRun)
+                    .where(
+                        ReleaseBuildRun.workflow_id == build_wf.id,
+                        ReleaseBuildRun.created_at_remote >= start,
+                    )
+                    .order_by(ReleaseBuildRun.created_at_remote.desc())
+                    .limit(600)
+                )
+            ).scalars().all()
+            publication_rows = (
+                await self.db.execute(
+                    select(ImageBuildMonitorPublication).where(
+                        ImageBuildMonitorPublication.target_id == build_target.id,
+                        ImageBuildMonitorPublication.github_run_id.in_(
+                            [int(run.github_run_id) for run in runs]
+                        )
+                        if runs
+                        else [],
+                    )
+                )
+            ).scalars().all() if runs else []
+            publication_map = {
+                (int(row.github_run_id), int(row.run_attempt or 1)): row
+                for row in publication_rows
+            }
+            standard_runs: list[tuple[ReleaseBuildRun, ImageBuildMonitorPublication | None]] = []
+            for run in runs:
+                publication = publication_map.get(
+                    (int(run.github_run_id), int(run.run_attempt or 1))
+                )
+                if publication is not None and bool(
+                    getattr(publication, "is_presmoke", False)
+                ):
+                    continue
+                standard_runs.append((run, publication))
+            for index, (run, publication) in enumerate(standard_runs):
+                next_newer = standard_runs[index - 1][0] if index > 0 else None
+                window_end = (
+                    _as_utc(next_newer.created_at_remote)
+                    if next_newer is not None
+                    else None
+                ) or now + timedelta(hours=36)
+                entries.append(
+                    {
+                        "created_at": _as_utc(run.created_at_remote),
+                        "target": build_target,
+                        "workflow": build_wf,
+                        "children": children,
+                        "run": run,
+                        "publication": publication,
+                        "window_end": window_end,
+                    }
+                )
+        entries.sort(
+            key=lambda item: item["created_at"]
+            or datetime(1970, 1, 1, tzinfo=UTC),
+            reverse=True,
+        )
+        total = len(entries)
+        start_index = max(page - 1, 0) * page_size
+        page_entries = entries[start_index:start_index + page_size]
+
+        page_target_ids = {int(item["target"].id) for item in page_entries}
+        page_run_ids = {int(item["run"].github_run_id) for item in page_entries}
+        archive_rows = (
+            await self.db.execute(
+                select(ImageBuildMonitorArchive).where(
+                    ImageBuildMonitorArchive.build_target_id.in_(page_target_ids),
+                    ImageBuildMonitorArchive.build_run_id.in_(page_run_ids),
+                )
+            )
+        ).scalars().all() if page_entries else []
+        archive_map = {
+            (int(row.build_target_id), int(row.build_run_id)): row
+            for row in archive_rows
+        }
+
+        items: list[dict[str, Any]] = []
+        for entry in page_entries:
+            build_target = entry["target"]
+            build_wf = entry["workflow"]
+            run = entry["run"]
+            publication = entry["publication"]
+            children = entry["children"]
+            smoke_items, all_green = await self._match_smoke_children(
+                children,
+                run,
+                entry["window_end"],
+                publication.images if publication is not None else [],
+            )
+            publication_ready = (
+                publication is not None and publication.status == "published"
+            )
+            archive = archive_map.get(
+                (int(build_target.id), int(run.github_run_id))
+            )
+            items.append(
+                {
+                    "group": {
+                        "build_target_id": build_target.id,
+                        "release_workflow_id": build_wf.id,
+                        "repo_owner": build_wf.repo_owner,
+                        "repo_name": build_wf.repo_name,
+                        "workflow_name": build_wf.workflow_name,
+                        "workflow_path": build_wf.workflow_path,
+                        "children": [
+                            {
+                                "target_id": child.id,
+                                "workflow_name": child_wf.workflow_name,
+                                "image_target": child.image_target
+                                or _infer_image_target(child_wf),
+                                "required": bool(
+                                    getattr(child, "required_for_archive", True)
+                                    is not False
+                                ),
+                            }
+                            for child, child_wf in children
+                        ],
+                    },
+                    "batch": {
+                        "archive_date": (
+                            _local_date(run.created_at_remote, build_target.timezone)
+                            or now.date()
+                        ).isoformat(),
+                        "branch": (
+                            publication.source_branch
+                            if publication is not None
+                            else None
+                        )
+                        or run.branch
+                        or "main",
+                        "build_run": {
+                            "github_run_id": run.github_run_id,
+                            "run_attempt": max(int(run.run_attempt or 1), 1),
+                            "status": run.status,
+                            "display_title": run.display_title,
+                            "commit_sha": run.commit_sha,
+                            "created_at": _iso(run.created_at_remote),
+                            "completed_at": _iso(run.completed_at_remote),
+                            "url": _run_url(build_wf, run),
+                        },
+                        "publication": self._serialize_publication(
+                            publication,
+                            include_internal=include_internal,
+                        ),
+                        "smoke_runs": [
+                            filter_smoke_binding(
+                                item,
+                                include_internal=include_internal,
+                            )
+                            for item in smoke_items
+                        ],
+                        "all_green": bool(
+                            publication_ready
+                            and all_green
+                            and (run.status or "").lower() in SUCCESS_STATUSES
+                        ),
+                        "archived": archive is not None,
+                        "archive_id": archive.id if archive is not None else None,
+                    },
+                }
+            )
+        return {
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "items": items,
+        }
 
     @staticmethod
     def _serialize_archive(

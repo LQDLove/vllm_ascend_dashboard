@@ -1,0 +1,21 @@
+.release-eval-drawer .ant-drawer-body {
+  padding: 20px 24px;
+}
+
+.release-eval-drawer .release-split-grid--overview {
+  grid-template-columns: minmax(300px, 0.78fr) minmax(560px, 1.35fr);
+}
+
+.release-eval-drawer .ant-descriptions-item-label,
+.release-eval-drawer .ant-descriptions-item-content {
+  white-space: nowrap;
+  word-break: keep-all;
+}
+
+.release-eval-drawer .ant-descriptions-item-label {
+  inline-size: 1%;
+}
+
+.release-eval-drawer .ant-descriptions-view {
+  overflow-x: auto;
+}

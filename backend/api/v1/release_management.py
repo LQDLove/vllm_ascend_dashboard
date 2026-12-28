@@ -302,6 +302,7 @@ async def trigger_sync(
     db: DbSession,
     current_user: CurrentUser,
     workflow_id: int = Query(...),
+    branch: str | None = Query(None),
     days_back: int = Query(30, ge=1, le=365),
     max_runs: int = Query(100, ge=1, le=500),
     sync_mode: str = Query("incremental"),
@@ -934,6 +935,43 @@ async def get_third_party_module_overview_endpoint(
     return await get_third_party_module_overview(
         db, workflow_id=workflow_id, branch=branch, days=days
     )
+
+
+@router.post("/release-management/third-party/module-overview/dismiss-todo")
+async def dismiss_third_party_overview_todo(
+    db: DbSession,
+    current_user: CurrentUser,
+    data: dict = Body(...),
+):
+    from release_management.third_party_todo_store import dismiss_todo
+
+    try:
+        return await dismiss_todo(
+            db,
+            key=str(data.get("key") or ""),
+            dismissed_by=getattr(current_user, "username", None),
+            ttl_days=int(data.get("ttl_days") or 7),
+            item_snapshot=data.get("item") if isinstance(data.get("item"), dict) else None,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/release-management/third-party/module-overview/restore-todo")
+async def restore_third_party_overview_todo(
+    db: DbSession,
+    current_user: CurrentUser,
+    data: dict = Body(...),
+):
+    from release_management.third_party_todo_store import restore_todo
+
+    try:
+        restored = await restore_todo(db, key=str(data.get("key") or ""))
+        if not restored:
+            raise HTTPException(404, "忽略记录不存在")
+        return {"restored": True}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @router.post("/release-management/third-party/backfill-python-constraints")
@@ -1589,6 +1627,7 @@ async def trigger_evaluation(
     db: DbSession,
     current_user: CurrentUser,
     workflow_id: int = Query(...),
+    branch: str | None = Query(None),
     evaluation_type: str = Query("trustworthiness", pattern="^(trustworthiness|production_ready|trend|release_readiness)$"),
     period_start: str = Query(None),
     period_end: str = Query(None),
@@ -1598,6 +1637,7 @@ async def trigger_evaluation(
     try:
         task_id, evaluation, task = await evaluator.evaluate(
             workflow_id=workflow_id,
+            branch=branch,
             evaluation_type=evaluation_type,
             period_start=period_start,
             period_end=period_end,
@@ -1620,6 +1660,7 @@ async def list_evaluations(
     db: DbSession,
     current_user: CurrentUser,
     workflow_id: int = Query(None),
+    branch: str | None = Query(None),
     evaluation_type: str | None = Query(None),
     start_date: str | None = Query(None),
     end_date: str | None = Query(None),
@@ -1629,6 +1670,8 @@ async def list_evaluations(
     conditions = []
     if workflow_id:
         conditions.append(ReleaseAIEvaluation.workflow_id == workflow_id)
+    if branch:
+        conditions.append(ReleaseAIEvaluation.branch == branch)
     if evaluation_type:
         conditions.append(ReleaseAIEvaluation.evaluation_type == evaluation_type)
     if start_date:
@@ -1666,6 +1709,7 @@ async def list_evaluations(
             {
                 "id": e.id,
                 "workflow_id": e.workflow_id,
+                "branch": e.branch,
                 "evaluation_type": e.evaluation_type,
                 "period_start": str(e.period_start) if e.period_start else None,
                 "period_end": str(e.period_end) if e.period_end else None,
@@ -1690,10 +1734,16 @@ async def get_latest_evaluation(
     db: DbSession,
     current_user: CurrentUser,
     workflow_id: int = Query(None),
+    branch: str | None = Query(None),
+    evaluation_type: str | None = Query(None),
 ):
     stmt = select(ReleaseAIEvaluation).order_by(ReleaseAIEvaluation.generated_at.desc()).limit(1)
     if workflow_id:
         stmt = stmt.where(ReleaseAIEvaluation.workflow_id == workflow_id)
+    if branch:
+        stmt = stmt.where(ReleaseAIEvaluation.branch == branch)
+    if evaluation_type:
+        stmt = stmt.where(ReleaseAIEvaluation.evaluation_type == evaluation_type)
     result = await db.execute(stmt)
     e = result.scalar_one_or_none()
     if not e:
@@ -1718,6 +1768,7 @@ async def _build_evaluation_detail(e) -> dict:
     return {
         "id": e.id,
         "workflow_id": e.workflow_id,
+        "branch": e.branch,
         "evaluation_type": e.evaluation_type,
         "period_start": str(e.period_start) if e.period_start else None,
         "period_end": str(e.period_end) if e.period_end else None,
