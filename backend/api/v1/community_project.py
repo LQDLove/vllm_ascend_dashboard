@@ -33,14 +33,6 @@ def _public_login(value: str | None) -> str | None:
 PublicLogin = Annotated[str | None, AfterValidator(_public_login)]
 
 
-class ProjectRow(BaseModel):
-    pr_number: int
-    title: str
-    author: PublicLogin
-    base_branch: str | None
-    merged_at: datetime
-
-
 class PullRequestRow(BaseModel):
     pr_number: int
     title: str
@@ -67,17 +59,6 @@ class IssueRow(BaseModel):
     state: Literal["open", "closed"]
     comments: int
     updated_at: datetime | None
-
-
-@router.get("/project", response_model=list[ProjectRow])
-async def project(db: DbSession, _: CurrentUser):
-    stmt = (
-        select(*_PR_FIELDS, PullRequest.merged_at)
-        .where(*_PUBLIC_PRS, PullRequest.state == "merged", PullRequest.merged_at.is_not(None))
-        .order_by(PullRequest.merged_at.desc(), PullRequest.pr_number.desc())
-        .limit(100)
-    )
-    return [ProjectRow.model_validate(row) for row in (await db.execute(stmt)).mappings()]
 
 
 @router.get("/pull-requests", response_model=list[PullRequestRow])

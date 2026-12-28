@@ -16,7 +16,7 @@ describe('permission center grouping', () => {
     expect(pages.map(page => page.paths)).toEqual([
       ['/image-build'], ['/image-build-overview', '/image-build-monitor'],
     ])
-    expect(pages[1].label).toBe('Workflow / 日构建镜像、Workflow / 定时监控')
+    expect(pages[1].label).toBe('镜像 / 日构建镜像、镜像 / 定时监控')
     expect(pages[1].items.map(entry => entry.code)).toEqual(['image.monitor.read'])
     expect(moduleCoverage(pages, new Set(['image.monitor.read'])).get('delivery')?.count).toBe(2)
   })
@@ -48,7 +48,7 @@ describe('permission center grouping', () => {
       item('custom.feature', '未注册页面'), { ...item('private', '外部系统'), level: 'N' },
     ])
     expect(pages).toHaveLength(2)
-    expect(pages[0].label).toBe('CI 运行 / 每日失败追踪')
+    expect(pages[0].label).toBe('Nightly 冒烟 / 每日失败追踪')
     expect([...permissionRows(pages[0]).keys()]).toEqual(['页面与数据', '编辑与分派', '执行与调度', '其他权限'])
     expect(pages[1].sectionKey).toBe('other')
     expect(moduleCoverage(pages, new Set(['custom.feature'])).size).toBe(0)

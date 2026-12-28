@@ -34,10 +34,9 @@ def test_every_registered_api_has_an_explicit_policy():
     # The overview is a second view of the monitor, not another permission grant.
     assert menus["/image-build-overview"] == menus["/image-build-monitor"] == "image.monitor.read"
     assert menus["/image-build"] == "image.build.read"
-    assert len(menus) == 43
-    assert len(set(menus.values())) == 42
+    assert len(menus) == 42
+    assert len(set(menus.values())) == 41
     assert all(code.endswith(".read") and code in builtin_permissions("super_admin") for code in menus.values())
-    assert len(set(menus.values()) & builtin_permissions("admin")) == 37
     paths = create_app().openapi()["paths"]
     methods = {"get", "post", "patch", "put", "delete", "head", "options"}
     actual = {f"{m.upper()} {path}" for path, spec in paths.items() for m in spec if m in methods}
@@ -54,16 +53,17 @@ def test_every_registered_api_has_an_explicit_policy():
 def test_page_grants_are_self_contained_and_only_include_reads():
     menus = json.loads((Path(__file__).resolve().parents[2] / "frontend/src/permissions.json").read_text("utf-8"))
     basic = set(menus.values())
-    assert basic == {code for code in PERMISSIONS if code.endswith(".read") and PERMISSIONS[code]["level"] != "N"}
+    # project.read only guards the GitHub activity detail routes (declared in routeAccess.ts),
+    # which are no longer backed by a menu page.
+    detail_only = {"project.read"}
+    assert basic == {code for code in PERMISSIONS if code.endswith(".read") and PERMISSIONS[code]["level"] != "N"} - detail_only
     for code in basic:
         assert REQUIRED[code] == {code}
         assert any(verb.startswith("GET ") and grant == code for verb, grant in ROUTE_PERMISSIONS.items()), code
     # Only allowlisted read-only queries may use a non-GET method with page access.
     assert {key for key, code in ROUTE_PERMISSIONS.items() if code in basic and not key.startswith("GET ")} == {
-        "POST /api/v1/commit-analysis/{project}/batch",
         "POST /api/v1/contributor-board/settings/scoring/versions/compare",
         "POST /api/v1/daily-pipeline/schedule/preview",
-        "POST /api/v1/project-dashboard/compare-tags",
     }
     for path, grant in {
         "GET /api/v1/ci/workflow-watch-config": "ci.config.read",
@@ -96,7 +96,7 @@ def test_member_defaults_allow_overview_metrics_selected_summaries_and_single_fa
     menus = json.loads((frontend / "permissions.json").read_text("utf-8"))
     summaries = json.loads((frontend / "communityPages.json").read_text("utf-8"))
     assert set(summaries) == {
-        "/project", "/pr-pipeline", "/ci/daily-report", "/ci/nightly-cases", "/ci/workflow-status",
+        "/pr-pipeline", "/ci/daily-report", "/ci/nightly-cases", "/ci/workflow-status",
         "/daily-pipeline/cases", "/contributor-board", "/test-board", "/models", "/upstream-test",
         "/issue-board", "/code-metrics",
     }

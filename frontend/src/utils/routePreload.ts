@@ -19,7 +19,6 @@ const ROUTE_LOADERS: ReadonlyArray<readonly [string, Loader]> = [
   ['/daily-pipeline/agent-evaluation', () => import('../pages/daily-pipeline/agent-evaluation')],
   ['/release-management', () => import('../components/release/ReleaseManagement')],
   ['/contributor-board', () => import('../pages/ContributorBoard')],
-  ['/project', () => import('../pages/ProjectBoard')],
   ['/main2main/upgrades', () => import('../pages/Main2MainUpgrades')],
   ['/pr-pipeline', () => import('../pages/PRPipelineBoard')],
   ['/test-board', () => import('../pages/TestObservabilityDashboard')],

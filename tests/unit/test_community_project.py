@@ -66,10 +66,6 @@ async def test_only_public_repo_columns_and_public_authors(project_db):
         _pr(5, author="private@example.com"),
         _pr(6, owner="other-owner"), _pr(7, repo="internal"),
     ])
-    project = await views.project(db, None)
-    assert [r.pr_number for r in project] == [5, 4, 1]
-    assert project[0].author is None
-    assert set(project[0].model_dump()) == {"pr_number", "title", "author", "base_branch", "merged_at"}
     prs = await views.pull_requests(db, None)
     assert [r.pr_number for r in prs] == [5, 4, 3, 2, 1]
     assert prs[0].author is None
@@ -93,7 +89,6 @@ async def test_only_public_repo_columns_and_public_authors(project_db):
 async def test_project_result_limits(project_db):
     session, db = project_db
     session.add_all([_pr(i, author=f"author-{i}") for i in range(1, 202)])
-    assert len(await views.project(db, None)) == 100
     assert len(await views.pull_requests(db, None)) == 200
     assert len(await views.contributors(db, None)) == 100
 

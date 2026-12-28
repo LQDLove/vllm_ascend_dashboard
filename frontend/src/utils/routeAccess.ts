@@ -23,9 +23,13 @@ export function communityPageFor(path: string, can: Can) {
 }
 
 // 只有已登记的完整路由可继承菜单权限。不能用面包屑或父路径推断权限。
+// 详情页没有独立菜单项时直接声明所需权限码。
+const permissionRoutes: Array<readonly [pattern: string, permission: string]> = [
+  ['/github-activity/:project', 'project.read'],
+  ['/github-activity/:project/commits/:sha', 'project.read'],
+]
+
 const routes: Array<[pattern: string, owner: keyof typeof menuPermissions, ...required: string[]]> = [
-  ['/github-activity/:project', '/project'],
-  ['/github-activity/:project/commits/:sha', '/project'],
   ['/pr-pipeline/:prNumber', '/pr-pipeline'],
   ['/ci/config/rules/new', '/ci/config', 'ci.config.edit', 'ci.config.watch'],
   ['/ci/config/rules/:ruleId/edit', '/ci/config', 'ci.config.edit', 'ci.config.watch'],
@@ -58,6 +62,8 @@ export function canVisit(target: string, can: Can): boolean {
   const path = target.split(/[?#]/)[0].replace(/\/+$/, '') || '/'
   const direct = menu.get(path)
   if (direct) return can(direct) || !!communityPageFor(path, can)
+  const explicit = permissionRoutes.find(([pattern]) => matchPath(pattern, path))
+  if (explicit) return can(explicit[1])
   const rule = routes.find(([pattern]) => matchPath(pattern, path))
   if (!rule) return false
   const [, owner, ...required] = rule
