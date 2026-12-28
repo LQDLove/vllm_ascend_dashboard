@@ -36,7 +36,7 @@ __all__ = [
     "DailyPipelineTriggerHistory", "DailyPipelineCollectionRun",
     "DailyPipelineCollectionNode", "DailyPipelineMergedPR", "GitHubOperation",
     "WorkflowConfig", "PerformanceData", "JobOwner", "NightlyTestCase", "ModelFoMapping", "ModelFoMaster",
-    "ModelSyncConfig", "ProjectDashboardConfig", "KubernetesClusterConfig",
+    "ModelSyncConfig", "ProjectDashboardConfig", "Main2MainUpgrade", "KubernetesClusterConfig",
     "DailyPR", "DailyIssue", "DailyCommit", "DailySummary", "LLMProviderConfig",
     "DailyReportHistory", "ResourceNpuMetrics", "JobFailureAnalysis", "CIAnalysisEvaluation",
     "ResourceNodeMetrics",
@@ -675,6 +675,21 @@ class ModelSyncConfig(Base):
     last_sync_at = Column(TIMESTAMP)  # 上次同步时间
     created_at = Column(TIMESTAMP, default=lambda: datetime.now(UTC))
     updated_at = Column(TIMESTAMP, default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC))
+
+
+class Main2MainUpgrade(Base):
+    """One merged Ascend PR can advance either or both upstream baselines."""
+    __tablename__ = "main2main_upgrades"
+
+    kind = Column(String(8), primary_key=True)
+    merge_sha = Column(String(40), primary_key=True)
+    pr_number = Column(Integer, nullable=False)
+    author = Column(String(100), nullable=False)
+    merged_at = Column(DateTime, nullable=False, index=True)
+    from_ref = Column(String(128), nullable=False)
+    to_ref = Column(String(128), nullable=False)
+    from_time = Column(DateTime)
+    to_time = Column(DateTime)
 
 
 class ProjectDashboardConfig(Base):
@@ -1744,11 +1759,10 @@ class RunnerCollectionSnapshot(Base):
 
     __tablename__ = "runner_collection_snapshots"
 
-    cluster_id = Column(
-        Integer,
-        ForeignKey("kubernetes_cluster_configs.id", ondelete="CASCADE"),
-        primary_key=True,
-    )
+    # Logical reference to kubernetes_cluster_configs.id without a DB-level FK:
+    # in multi-DB production deployments kubernetes_cluster_configs is a VIEW
+    # over collection_db, and MySQL rejects FOREIGN KEY constraints to views (1824).
+    cluster_id = Column(Integer, primary_key=True)
     cluster_name = Column(String(100), nullable=False)
     last_attempt_at = Column(TIMESTAMP, nullable=True)
     last_success_at = Column(TIMESTAMP, nullable=True)
