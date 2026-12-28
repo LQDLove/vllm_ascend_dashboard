@@ -66,7 +66,7 @@ interface RankedUserRow {
 
 const API_PREFIX_LABELS: Array<[string, string]> = [
   ['/api/v1/system/config', '系统配置'],
-  ['/api/v1/daily-pipeline', 'Daily 流水线'],
+  ['/api/v1/daily-pipeline', 'Daily 冒烟'],
   ['/api/v1/workflow-actions', 'Actions 自动化'],
   ['/api/v1/action-functions', 'Actions 函数'],
   ['/api/v1/release-management', '发布件管理'],
@@ -86,7 +86,7 @@ const API_PREFIX_LABELS: Array<[string, string]> = [
   ['/api/v1/test-board', '测试看板'],
   ['/api/v1/alert', '告警规则'],
   ['/api/v1/auth', '账号认证'],
-  ['/api/v1/ci', 'CI 看板'],
+  ['/api/v1/ci', 'Nightly 冒烟'],
   ['/api/v1/models', '模型看板'],
   ['/api/v1/performance', '性能数据'],
   ['/api/v1/workflows', 'Workflow 配置'],
@@ -104,7 +104,7 @@ const API_PREFIX_LABELS: Array<[string, string]> = [
 ]
 
 const EXISTING_LABEL_ALIASES: Record<string, string> = {
-  CI看板: 'CI 看板',
+  CI看板: 'Nightly 冒烟',
   模型看板: '模型看板',
   Issue看板: 'Issue 看板',
   PR流水线: 'PR 流水线',

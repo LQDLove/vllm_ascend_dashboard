@@ -1,5 +1,4 @@
 {
-  "/project": {"permission":"project.summary","source":"project","title":"项目动态"},
   "/pr-pipeline": {"permission":"pr.summary","source":"pull-requests","title":"PR 流水线"},
   "/ci/daily-report": {"permission":"ci.report.summary","source":"ci-report","title":"综合报告"},
   "/ci/nightly-cases": {"permission":"ci.nightly.summary","source":"ci-nightly","title":"Nightly 用例"},

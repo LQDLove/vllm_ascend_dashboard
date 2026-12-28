@@ -1,20 +1,9 @@
 /**
  * Project Dashboard API Service
+ *
+ * 项目看板页面已移除；这里只保留管理后台「项目看板配置」与「系统配置」仍使用的接口。
  */
 import api from './api'
-
-export interface ReleaseInfo {
-  version: string
-  is_stable: boolean
-  published_at: string
-  docker_commands: Record<string, string>
-}
-
-export interface VllmVersionInfo {
-  vllm_version: string
-  vllm_commit: string
-  updated_at: string
-}
 
 export interface ModelSupportEntry {
   [key: string]: string | number | boolean | null | undefined
@@ -59,46 +48,6 @@ export interface ModelSupportMatrix {
   updated_at: string
 }
 
-export interface StaleIssue {
-  number: number
-  title: string
-  html_url: string
-  created_at: string
-  updated_at: string
-  days_stale: number
-  author: string | null
-  labels: string[]
-  type?: 'issue' | 'pr'
-  draft?: boolean
-  pr_state?: string
-}
-
-export interface CommitInfo {
-  sha: string
-  title: string
-  message: string
-  author: string
-  date: string
-  category: 'BugFix' | 'Feature' | 'Performance' | 'Refactor' | 'Doc' | 'Test' | 'CI' | 'Misc'
-  pr_number: number | null
-}
-
-export interface TagComparisonResult {
-  base_tag: string
-  head_tag: string
-  total_commits: number
-  commits: CommitInfo[]
-  summary: Record<string, number>
-  bug_fixes: CommitInfo[]
-  features: CommitInfo[]
-  performance_improvements: CommitInfo[]
-  refactors: CommitInfo[]
-  docs: CommitInfo[]
-  tests: CommitInfo[]
-  ci_changes: CommitInfo[]
-  misc: CommitInfo[]
-}
-
 export interface ProjectDashboardConfig {
   id: number
   config_key: string
@@ -109,116 +58,10 @@ export interface ProjectDashboardConfig {
 }
 
 /**
- * Get all releases with docker commands
- */
-export const getReleases = async (recommended_only: boolean = false) => {
-  const response = await api.get<{ releases: ReleaseInfo[] }>('/project-dashboard/releases', {
-    params: { recommended: recommended_only }
-  })
-  return response.data
-}
-
-/**
- * Get main branch vllm version info
- */
-export const getMainVersions = async () => {
-  const response = await api.get<VllmVersionInfo>('/project-dashboard/versions/main')
-  return response.data
-}
-
-/**
- * Get model support matrix
- */
-export const getModelSupportMatrix = async () => {
-  const response = await api.get<ModelSupportMatrix>('/project-dashboard/model-support-matrix')
-  return response.data
-}
-
-/**
  * Update model support matrix (admin only)
  */
 export const updateModelSupportMatrix = async (data: { entries: ModelSupportEntry[], featureColumns?: FeatureColumn[] }) => {
   const response = await api.put<{ success: boolean; message: string }>('/project-dashboard/model-support-matrix', data)
-  return response.data
-}
-
-/**
- * Get stale issues and PRs
- */
-export const getStaleIssues = async (days: number = 7) => {
-  const response = await api.get<{ 
-    issues: StaleIssue[]
-    prs: StaleIssue[]
-    days_threshold: number 
-  }>(
-    '/project-dashboard/stale-issues',
-    { params: { days } }
-  )
-  return response.data
-}
-
-export interface WorkflowRun {
-  id: number
-  name: string
-  status: string
-  conclusion: string | null
-  html_url: string
-  created_at: string
-  updated_at: string
-  details_url?: string
-}
-
-/**
- * Get PR CI status
- */
-export const getPRCIStatus = async (prNumber: number) => {
-  const response = await api.get<{
-    pr_number: number
-    pr_title: string
-    pr_state: string
-    pr_url: string
-    workflow_runs: {
-      in_progress: WorkflowRun[]
-      queued: WorkflowRun[]
-      completed: WorkflowRun[]
-      failed: WorkflowRun[]
-      success: WorkflowRun[]
-      skipped: WorkflowRun[]
-    }
-    summary: Record<string, number>
-  }>(`/project-dashboard/pr/${prNumber}/ci-status`)
-  return response.data
-}
-
-/**
- * Rerun CI for a PR (requires login)
- */
-export const rerunPRCI = async (prNumber: number, workflowId?: number) => {
-  const response = await api.post<{ success: boolean; message: string; pr_number: number; workflow_id?: number }>(
-    `/project-dashboard/pr/${prNumber}/rerun-ci`,
-    { pr_number: prNumber, workflow_id: workflowId }
-  )
-  return response.data
-}
-
-/**
- * Force merge a PR (admin only)
- */
-export const forceMergePR = async (prNumber: number) => {
-  const response = await api.post<{ success: boolean; message: string; pr_number: number; merge_sha?: string }>(
-    `/project-dashboard/pr/${prNumber}/force-merge`
-  )
-  return response.data
-}
-
-/**
- * Compare two tags
- */
-export const compareTags = async (baseTag: string, headTag: string) => {
-  const response = await api.post<TagComparisonResult>('/project-dashboard/compare-tags', {
-    base_tag: baseTag,
-    head_tag: headTag,
-  })
   return response.data
 }
 
@@ -281,94 +124,5 @@ export const getForceMergeRecords = async () => {
     merged_at: string
     merge_sha: string
   }> }>('/project-dashboard/force-merge-records')
-  return response.data
-}
-
-// ==================== 版本质量评估报告 ====================
-
-export interface VersionQualityReportMeta {
-  report_id: string
-  base_tag: string
-  head_tag: string
-  generated_at: string
-  html_length: number
-  llm_provider?: string | null
-  llm_model?: string | null
-  prompt_tokens?: number | null
-  completion_tokens?: number | null
-  generation_time_seconds?: number | null
-  total_commits: number
-  open_bugs: number
-  merged_prs: number
-  ci_success_rate?: number | null
-  stars?: number | null
-  forks?: number | null
-  data_sources: string[]
-}
-
-export interface VersionQualityReportHtml {
-  html: string
-  meta: VersionQualityReportMeta
-}
-
-/**
- * 生成版本质量评估报告（管理员）
- */
-export const generateVersionQualityReport = async (
-  baseTag: string,
-  headTag: string,
-  forceRegenerate: boolean = false
-) => {
-  const response = await api.post<{ success: boolean; report: VersionQualityReportMeta }>(
-    '/project-dashboard/version-quality-report/generate',
-    { base_tag: baseTag, head_tag: headTag, force_regenerate: forceRegenerate }
-  )
-  return response.data
-}
-
-/**
- * 获取版本质量评估报告列表
- */
-export const listVersionQualityReports = async () => {
-  const response = await api.get<{ reports: VersionQualityReportMeta[] }>(
-    '/project-dashboard/version-quality-report/list'
-  )
-  return response.data
-}
-
-/**
- * 获取单个报告元数据
- */
-export const getVersionQualityReport = async (reportId: string) => {
-  const response = await api.get<VersionQualityReportMeta>(
-    `/project-dashboard/version-quality-report/${reportId}`
-  )
-  return response.data
-}
-
-/**
- * 获取报告 HTML 内容（用于前端预览）
- */
-export const getVersionQualityReportHtml = async (reportId: string) => {
-  const response = await api.get<VersionQualityReportHtml>(
-    `/project-dashboard/version-quality-report/${reportId}/html`
-  )
-  return response.data
-}
-
-/**
- * 获取报告下载 URL
- */
-export const getVersionQualityReportDownloadUrl = (reportId: string) => {
-  return `/api/v1/project-dashboard/version-quality-report/${reportId}/download`
-}
-
-/**
- * 删除版本质量评估报告（管理员）
- */
-export const deleteVersionQualityReport = async (reportId: string) => {
-  const response = await api.delete<{ success: boolean; message: string }>(
-    `/project-dashboard/version-quality-report/${reportId}`
-  )
   return response.data
 }

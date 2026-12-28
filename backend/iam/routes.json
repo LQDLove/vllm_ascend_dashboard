@@ -4,7 +4,6 @@
   "GET /api/v1/community/overview/status": "home.read",
   "GET /api/v1/community/overview/activity/{project}": "home.read",
   "GET /api/v1/community/overview/pull-requests": "home.read",
-  "GET /api/v1/community/project": "project.summary",
   "GET /api/v1/community/pull-requests": "pr.summary",
   "GET /api/v1/community/ci-report": "ci.report.summary",
   "GET /api/v1/community/ci-nightly": "ci.nightly.summary",

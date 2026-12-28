@@ -17,7 +17,6 @@
   {"code":"hook.voice","name":"语音回调","feature":"身份与外部调用","level":"N","description":"专用令牌、启用状态及事件归属","requires":[]},
   {"code":"probe.health","name":"健康探测","feature":"身份与外部调用","level":"N","description":"最小状态，详细诊断另限内部","requires":[]},
   {"code":"home.read","name":"查看运营总览","feature":"运营总览","level":"O","description":"查看 CI、模型、PR 数量、昨日项目动态和服务状态汇总，不含各模块详情、日志或配置","requires":[]},
-  {"code":"project.summary","name":"项目动态（社区只读）","feature":"项目动态","level":"D","description":"公开仓库最新合入的 PR，不含配置和操作","requires":[]},
   {"code":"pr.summary","name":"PR 流水线（社区只读）","feature":"PR 流水线","level":"D","description":"公开 PR 状态与流水线进度，不含详情和日志","requires":[]},
   {"code":"ci.report.summary","name":"综合报告（社区只读）","feature":"CI / 综合报告","level":"D","description":"按分支、日期和 Workflow 汇总的运行结果","requires":[]},
   {"code":"ci.nightly.summary","name":"Nightly 用例（社区只读）","feature":"CI / Nightly 用例","level":"D","description":"仅用例、分支、硬件与节点信息，不含配置和人员信息","requires":[]},

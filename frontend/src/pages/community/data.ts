@@ -33,10 +33,6 @@ const health: Field = ['health_score', '健康评分']
 
 // 仅这些列参与渲染、搜索与排序，不遍历服务端返回的任意字段。
 export const reports: Record<string, Report> = {
-  project: {
-    scope: 'vLLM Ascend 最近合入的 100 条 PR',
-    fields: [pr, title, author, base, ['merged_at', '合入时间', 'time']],
-  },
   'pull-requests': {
     scope: 'vLLM Ascend 最近更新的 200 条 PR',
     fields: [pr, title, author, base, state, ['is_draft', '草稿'], ['pipeline_stage', '阶段'],

@@ -39,10 +39,10 @@ describe('workspace navigation', () => {
     expect(getSectionTarget(admin, partial, '/admin/notifications?tab=email')).toBe('/admin/notifications?tab=email')
     const delivery = getNavigation(standard).find(item => item.key === 'delivery')!
     expect(getSectionTarget(delivery, standard, '/ci/runs/42?mode=detail')).toBe('/ci/runs/42?mode=detail')
-    expect(getSectionTarget(delivery, standard, '/contributor-board')).toBe('/project')
-    expect(getSectionTarget(delivery, standard, '/ci/config/rules/new')).toBe('/project')
-    expect(getSectionTarget(delivery, standard, '/ci/daily-failure')).toBe('/project')
-    expect(getSectionTarget(delivery, standard, '/ci/not-defined')).toBe('/project')
+    expect(getSectionTarget(delivery, standard, '/contributor-board')).toBe('/ci/workflow-status')
+    expect(getSectionTarget(delivery, standard, '/ci/config/rules/new')).toBe('/ci/workflow-status')
+    expect(getSectionTarget(delivery, standard, '/ci/daily-failure')).toBe('/ci/workflow-status')
+    expect(getSectionTarget(delivery, standard, '/ci/not-defined')).toBe('/ci/workflow-status')
   })
 
   it('uses the same permission-filtered entries in the sidebar and the drawer', () => {
@@ -56,12 +56,12 @@ describe('workspace navigation', () => {
     }
   })
 
-  it('places Main2Main immediately after Workflow under delivery for authorized readers', () => {
+  it('places Main2Main immediately after Runner management under delivery for authorized readers', () => {
     const items = getNavigation(all)
     const menu = getSectionMenu(items, 'delivery')
-    const workflow = menu.findIndex(item => item.name === 'Workflow')
-    expect(menu.slice(workflow, workflow + 3).map(item => item.key)).toEqual(['images', '/main2main', '/daily-pipeline'])
-    expect(getFirstLeafPath(menu[workflow + 1])).toBe('/main2main/upgrades')
+    const runners = menu.findIndex(item => item.name === 'Runner 管理')
+    expect(menu.slice(runners, runners + 3).map(item => item.key)).toEqual(['/runners', '/main2main', '/release-management'])
+    expect(getFirstLeafPath(menu[runners + 1])).toBe('/main2main/upgrades')
     expect(getPageContext(items, '/main2main/upgrades')).toMatchObject({
       key: '/main2main/upgrades',
       sectionKey: 'delivery',
@@ -82,9 +82,10 @@ describe('workspace navigation', () => {
           { path: '/unregistered', name: '未登记' },
         ],
       },
-      { path: '/project', name: '项目动态' },
+      { path: '/pr-pipeline', name: 'PR 流水线' },
     ]
-    expect(filterNavigationItems(sample, standard).map(item => item.key)).toEqual(['/project'])
+    expect(filterNavigationItems(sample, standard)).toEqual([])
+    expect(filterNavigationItems(sample, permissionCheck(['pr.read'])).map(item => item.key)).toEqual(['/pr-pipeline'])
     expect(filterNavigationItems(sample, all)[0].children?.map(item => item.key)).toEqual(['/admin/system'])
     expect(getNavigation(permissionCheck([]))).toEqual([])
   })
@@ -95,7 +96,7 @@ describe('workspace navigation', () => {
     ['/ci/runs/51689768091', '/ci/workflow-status', 'delivery', ['/ci'], 'Workflow 运行详情', true],
     ['/ci/jobs/98765432', '/ci/workflow-status', 'delivery', ['/ci'], 'Job 详情', true],
     ['/ci/jobs/Nightly-A3/test-qwen', '/ci/workflow-status', 'delivery', ['/ci'], 'Job 详情', true],
-    ['/github-activity/vllm-ascend', '/project', 'delivery', [], '项目动态', true],
+    ['/github-activity/vllm-ascend', '/', '/', [], '项目动态', true],
     ['/runners', '/runners', 'delivery', [], 'Runner 管理', false],
     ['/image-build-monitor', '/image-build-monitor', 'delivery', ['images'], '定时监控', false],
     ['/image-build-overview', '/image-build-overview', 'delivery', ['images'], '日构建镜像', false],
@@ -139,7 +140,7 @@ describe('workspace navigation', () => {
     ])
     expect(superItems.map(item => [item.key, getFirstLeafPath(item)])).toEqual([
       ['/', '/'],
-      ['delivery', '/project'],
+      ['delivery', '/pr-pipeline'],
       ['quality', '/test-board'],
       ['operations', '/resources'],
       ['management', '/admin/users'],

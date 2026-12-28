@@ -52,7 +52,6 @@ const ModelBoardConfig = lazy(() => import('./pages/ModelBoardConfig'))
 const CIBoardConfig = lazy(() => import('./pages/CIBoardConfig'))
 const GitHubActivityDetail = lazy(() => import('./pages/GitHubActivityDetail'))
 const CommitAnalysisDetail = lazy(() => import('./pages/CommitAnalysisDetail'))
-const ProjectBoard = lazy(() => import('./pages/ProjectBoard'))
 const Main2MainUpgrades = lazy(() => import('./pages/Main2MainUpgrades'))
 const ContributorBoard = lazy(() => import('./pages/ContributorBoard'))
 const ContributorDetailPage = lazy(() => import('./pages/ContributorBoard').then((m) => ({ default: m.ContributorDetailPage })))
@@ -425,8 +424,6 @@ function App() {
                     <Route path="cases/new" element={<DailyCaseConfig />} />
                     <Route path="cases/:caseId/edit" element={<DailyCaseEdit />} />
                   </Route>
-                  {/* Project Dashboard */}
-                  <Route path="project" element={<ProjectBoard />} />
                   <Route path="main2main">
                     <Route index element={<Navigate to="upgrades" replace />} />
                     <Route path="upgrades" element={<Main2MainUpgrades />} />

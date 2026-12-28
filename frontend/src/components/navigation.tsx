@@ -37,18 +37,52 @@ export type NavItem = MenuDataItem & {
 
 // This tree controls display order and breadcrumbs; routeAccess owns permissions.
 const navigation: NavItem[] = [
-  { path: '/', icon: <DashboardOutlined />, name: '运营总览' },
+  { path: '/', icon: <DashboardOutlined />, name: '运营总览', details: { '/github-activity': '项目动态' } },
   {
     key: 'delivery',
     icon: <RocketOutlined />,
     name: '研发交付',
     children: [
-      { path: '/project', icon: <GithubOutlined />, name: '项目动态', details: { '/github-activity': '项目动态' } },
       { path: '/pr-pipeline', icon: <PullRequestOutlined />, name: 'PR 流水线' },
+      {
+        path: '/workflow-actions',
+        icon: <PlayCircleOutlined />,
+        name: '触发命令',
+        children: [
+          { path: '/workflow-actions/commands', name: '命令触发' },
+          { path: '/workflow-actions/logs', name: '操作日志' },
+        ],
+      },
+      {
+        key: 'images',
+        icon: <ContainerOutlined />,
+        name: '镜像',
+        children: [
+          { path: '/image-build', name: '镜像构建' },
+          { path: '/image-build-overview', name: '日构建镜像' },
+          { path: '/image-build-monitor', name: '定时监控' },
+        ],
+      },
+      {
+        path: '/daily-pipeline',
+        icon: <ScheduleOutlined />,
+        name: 'Daily 冒烟',
+        children: [
+          { path: '/daily-pipeline/overview', name: '概览' },
+          { path: '/daily-pipeline/configuration', name: '配置' },
+          { path: '/daily-pipeline/cases', name: 'Daily 用例' },
+          { path: '/daily-pipeline/collection', name: '流水线采集' },
+          {
+            path: '/daily-pipeline/issue-tracking', name: '问题跟踪',
+            details: { '/daily-pipeline/processing-progress': '处理进展' },
+          },
+          { path: '/daily-pipeline/agent-evaluation', name: 'Agent 评价' },
+        ],
+      },
       {
         path: '/ci',
         icon: <CheckCircleOutlined />,
-        name: 'CI 运行',
+        name: 'Nightly 冒烟',
         children: [
           { path: '/ci/config', name: '配置' },
           { path: '/ci/daily-report', name: '综合报告' },
@@ -67,46 +101,11 @@ const navigation: NavItem[] = [
       },
       { path: '/runners', icon: <DeploymentUnitOutlined />, name: 'Runner 管理' },
       {
-        path: '/workflow-actions',
-        icon: <PlayCircleOutlined />,
-        name: 'Actions',
-        children: [
-          { path: '/workflow-actions/commands', name: '命令触发' },
-          { path: '/workflow-actions/logs', name: '操作日志' },
-        ],
-      },
-      {
-        key: 'images',
-        icon: <ContainerOutlined />,
-        name: 'Workflow',
-        children: [
-          { path: '/image-build', name: '镜像构建' },
-          { path: '/image-build-overview', name: '日构建镜像' },
-          { path: '/image-build-monitor', name: '定时监控' },
-        ],
-      },
-      {
         path: '/main2main',
         icon: <MergeOutlined />,
         name: 'main2main 专项',
         children: [
           { path: '/main2main/upgrades', name: 'Main2Main 升级' },
-        ],
-      },
-      {
-        path: '/daily-pipeline',
-        icon: <ScheduleOutlined />,
-        name: 'Daily 流水线',
-        children: [
-          { path: '/daily-pipeline/overview', name: '概览' },
-          { path: '/daily-pipeline/configuration', name: '配置' },
-          { path: '/daily-pipeline/cases', name: 'Daily 用例' },
-          { path: '/daily-pipeline/collection', name: '流水线采集' },
-          {
-            path: '/daily-pipeline/issue-tracking', name: '问题跟踪',
-            details: { '/daily-pipeline/processing-progress': '处理进展' },
-          },
-          { path: '/daily-pipeline/agent-evaluation', name: 'Agent 评价' },
         ],
       },
       { path: '/release-management', icon: <CloudUploadOutlined />, name: '发布件管理' },
