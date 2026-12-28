@@ -9,6 +9,7 @@ import json
 import logging
 import re
 import zipfile
+from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Any, Literal
 from xml.sax.saxutils import escape as xml_escape
@@ -20,7 +21,20 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from pydantic import BaseModel, Field
-from sqlalchemy import String, case, cast, delete, false, func, or_, select, text, tuple_, update
+from sqlalchemy import (
+    Select,
+    String,
+    case,
+    cast,
+    delete,
+    false,
+    func,
+    or_,
+    select,
+    text,
+    tuple_,
+    update,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.deps import CurrentAdminUser, CurrentSuperAdminUser, CurrentUser, DbSession
@@ -1074,13 +1088,24 @@ async def get_workflows_latest_results(
     hardware: str | None = None,
 ):
     """运营总览：按配置顺序取每个启用工作流的最新运行，保留未采集的配置。"""
+    return await _latest_workflow_results(
+        db, run_ids=select(CIResult.id).where(CIResult.deleted_at.is_(None)), run_url=_github_run_url,
+        workflow_name=workflow_name, hardware=hardware,
+    )
+
+
+async def _latest_workflow_results(
+    db: AsyncSession,
+    *,
+    run_ids: Select,
+    run_url: Callable[[int], str | None],
+    workflow_name: str | None = None,
+    hardware: str | None = None,
+):
     # 按运行时间而非完成时间排序，避免上一轮已完成的运行盖过正在执行的运行。
     latest_id = (
-        select(CIResult.id)
-        .where(
-            CIResult.workflow_name == WorkflowConfig.workflow_name,
-            CIResult.deleted_at.is_(None),
-        )
+        run_ids
+        .where(CIResult.workflow_name == WorkflowConfig.workflow_name)
         .order_by(func.coalesce(CIResult.started_at, CIResult.created_at).desc(), CIResult.run_id.desc())
         .limit(1)
         .correlate(WorkflowConfig)
@@ -1112,7 +1137,7 @@ async def get_workflows_latest_results(
                 conclusion=row.conclusion,
                 started_at=row.started_at,
                 duration_seconds=row.duration_seconds,
-                github_html_url=_github_run_url(row.run_id),
+                github_html_url=run_url(row.run_id),
             ) if row.run_id is not None else None,
         )
         for row in (await db.execute(stmt)).all()

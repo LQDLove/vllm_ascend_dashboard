@@ -86,6 +86,7 @@ def _public_runs(*columns):
         _payload["pull_requests", 0, "number"].as_integer().label("pr"),
         *columns,
     ).where(
+        CIResult.deleted_at.is_(None),
         _payload["repository", "full_name"].as_string() == _PUBLIC_REPO,
         # MySQL's SQLAlchemy as_boolean() maps a missing key to false.
         # Compare JSON directly so a missing flag cannot grant visibility.

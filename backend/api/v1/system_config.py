@@ -4,7 +4,7 @@
 """
 import logging
 import re
-from datetime import UTC
+from datetime import UTC, datetime, timedelta
 from typing import Annotated
 from uuid import uuid4
 
@@ -507,15 +507,20 @@ async def trigger_sync_config(
         )
 
 
+def heartbeat_is_live(running: bool, updated: datetime | None, now: datetime) -> bool:
+    """心跳间隔 20 秒，连续约四次未刷新即视为停止。数据库时间按 UTC 读取。"""
+    if not running or updated is None:
+        return False
+    if updated.tzinfo is None:
+        updated = updated.replace(tzinfo=UTC)
+    return now - updated < timedelta(seconds=90)
+
+
 @router.get("/status")
 async def get_system_status(
     current_user: Annotated[User, Depends(get_current_user)] = None
 ):
-    """
-    获取系统状态信息（所有登录用户可访问）
-    """
-    from datetime import datetime, timedelta
-
+    """完整运行状态，需 system.status 权限。"""
     from sqlalchemy import func, select, text
 
     from infrastructure.db.base import SessionLocal
@@ -558,16 +563,11 @@ async def get_system_status(
             return v.isoformat()
         return str(v)
 
-    # 心跳新鲜度阈值：心跳间隔 20s，90s ≈ 4 次未刷新即判定调度器已停止
-    STALE_THRESHOLD = timedelta(seconds=90)
     now = datetime.now(UTC)
 
     active_collectors = []
     for row in collector_rows:
-        updated = row["updated_at"]
-        if updated is not None and updated.tzinfo is None:
-            updated = updated.replace(tzinfo=UTC)
-        is_healthy = bool(row["running"]) and updated is not None and (now - updated) < STALE_THRESHOLD
+        is_healthy = heartbeat_is_live(row["running"], row["updated_at"], now)
         active_collectors.append({
             "node_id": row["node_id"],
             "running": is_healthy,
@@ -577,10 +577,7 @@ async def get_system_status(
 
     if heartbeat is not None and heartbeat.updated_at is not None:
         # 独立 scheduler 进程模式：用心跳判断存活（API 进程内 APScheduler 为空）
-        updated = heartbeat.updated_at
-        if updated.tzinfo is None:
-            updated = updated.replace(tzinfo=UTC)
-        running = (now - updated) < STALE_THRESHOLD and bool(heartbeat.running)
+        running = heartbeat_is_live(heartbeat.running, heartbeat.updated_at, now)
         jobs_data = heartbeat.jobs or {}
         # 调度器未运行时 next_sync 无意义，置空让前端显示"-"
         hb_ci = jobs_data.get("ci_data_sync", {}).get("next_run") if running else None
