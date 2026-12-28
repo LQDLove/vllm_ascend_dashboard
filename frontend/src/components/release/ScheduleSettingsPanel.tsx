@@ -539,7 +539,7 @@ export default function ScheduleSettingsPanel({ workflows }: { workflows: { id: 
               scroll={{ x: 'max-content' }}
               rowKey="id"
               size="small"
-              pagination={false}
+              pagination={{ pageSize: 10, showSizeChanger: true, showTotal: (total: number) => `共 ${total} 条` }}
               columns={[
                 {
                   title: '工作流', dataIndex: 'workflow_name', width: 220, render: (v: string, r: ScheduleItem) => (

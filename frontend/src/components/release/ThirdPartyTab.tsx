@@ -4893,7 +4893,7 @@ function ThirdPartyTab({ selectedIds, workflows: externalWorkflows }: ThirdParty
                 <div className="ws-table-scroll tp-table-top" tabIndex={0} role="region" aria-label="按规则类型预检风险表">
                   <Table
                     size="small"
-                    pagination={false}
+                    pagination={{ pageSize: 10, showSizeChanger: true, showTotal: (total: number) => `共 ${total} 条` }}
                     rowKey="name"
                     scroll={{ x: 'max-content' }}
                     dataSource={metricsTrend.risk_top_rules || []}
@@ -4906,7 +4906,7 @@ function ThirdPartyTab({ selectedIds, workflows: externalWorkflows }: ThirdParty
                 <div className="ws-table-scroll tp-table-top" tabIndex={0} role="region" aria-label="按组件预检风险表">
                   <Table
                     size="small"
-                    pagination={false}
+                    pagination={{ pageSize: 10, showSizeChanger: true, showTotal: (total: number) => `共 ${total} 条` }}
                     rowKey="name"
                     scroll={{ x: 'max-content' }}
                     dataSource={metricsTrend.risk_top_components || []}
@@ -4955,7 +4955,7 @@ function ThirdPartyTab({ selectedIds, workflows: externalWorkflows }: ThirdParty
                 <div className="ws-table-scroll" tabIndex={0} role="region" aria-label="失败归因高频组件表">
                   <Table
                     size="small"
-                    pagination={false}
+                    pagination={{ pageSize: 10, showSizeChanger: true, showTotal: (total: number) => `共 ${total} 条` }}
                     rowKey="component"
                     scroll={{ x: 'max-content' }}
                     dataSource={metricsTrend.attribution_summary.top_components}
@@ -5125,7 +5125,7 @@ function ThirdPartyTab({ selectedIds, workflows: externalWorkflows }: ThirdParty
                 <div className="ws-table-scroll" tabIndex={0} role="region" aria-label="事件类型统计表">
                   <Table
                     size="small"
-                    pagination={false}
+                    pagination={{ pageSize: 10, showSizeChanger: true, showTotal: (total: number) => `共 ${total} 条` }}
                     rowKey="event"
                     scroll={{ x: 'max-content' }}
                     dataSource={metricsTrend.event_breakdown}
@@ -5339,7 +5339,7 @@ function ThirdPartyTab({ selectedIds, workflows: externalWorkflows }: ThirdParty
             <div className="ws-table-scroll" tabIndex={0} role="region" aria-label="指标异常且预检阻断的构建列表">
               <Table
                 size="small"
-                pagination={false}
+                pagination={{ pageSize: 10, showSizeChanger: true, showTotal: (total: number) => `共 ${total} 条` }}
                 scroll={{ x: 'max-content' }}
                 rowKey="run_id"
                 dataSource={metricsTrend.combined_risk_runs}
@@ -5362,7 +5362,7 @@ function ThirdPartyTab({ selectedIds, workflows: externalWorkflows }: ThirdParty
             <div className="ws-table-scroll" tabIndex={0} role="region" aria-label="最近异常列表">
               <Table
                 size="small"
-                pagination={false}
+                pagination={{ pageSize: 10, showSizeChanger: true, showTotal: (total: number) => `共 ${total} 条` }}
                 scroll={{ x: 'max-content' }}
                 rowKey={(record) => `${record.run_id}-${record.metric}`}
                 dataSource={metricsTrend.anomalies}
