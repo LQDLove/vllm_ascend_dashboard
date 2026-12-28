@@ -2,9 +2,19 @@ import { describe, expect, it } from 'vitest'
 import { getNavigation } from '../components/navigation'
 import { flattenNavigationCommands } from '../components/commandShortcuts'
 import menu from '../permissions.json'
-import { canVisit, firstAllowedPage, permissionCheck } from './routeAccess'
+import communityPages from '../communityPages.json'
+import { canVisit, communityPageFor, firstAllowedPage, permissionCheck } from './routeAccess'
 
 describe('workspace authorization', () => {
+  it('keeps each community grant scoped to its menu, giving complete access precedence', () => {
+    for (const [path, page] of Object.entries(communityPages)) {
+      const can = permissionCheck([page.permission])
+      expect(flattenNavigationCommands(getNavigation(can)).map(entry => entry.path)).toEqual([path])
+      expect(firstAllowedPage(can)).toBe(path)
+      expect(communityPageFor(path, can)).toEqual(page)
+      expect(communityPageFor(path, permissionCheck([page.permission, menu[path as keyof typeof menu]]))).toBeUndefined()
+    }
+  })
   it('matches the production catalog exactly and grants one leaf at a time', () => {
     const entries = flattenNavigationCommands(getNavigation(() => true))
     expect(entries.filter(entry => entry.path !== '/logs').map(entry => entry.path)).toEqual(Object.keys(menu))

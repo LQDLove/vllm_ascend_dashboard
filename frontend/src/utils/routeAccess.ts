@@ -1,5 +1,6 @@
 import { matchPath } from 'react-router-dom'
 import menuPermissions from '../permissions.json'
+import communityPages from '../communityPages.json'
 
 export type Can = (code: string) => boolean
 
@@ -10,6 +11,16 @@ export function permissionCheck(codes: unknown): Can {
 
 const menu = new Map(Object.entries(menuPermissions))
 if (import.meta.env.DEV) menu.set('/logs', 'system.logs')
+
+export type CommunityPage = (typeof communityPages)[keyof typeof communityPages]
+const summaries = new Map<string, CommunityPage>(Object.entries(communityPages))
+
+// 只在精确匹配的菜单入口替换页面；详情、编辑和完整 API 不继承摘要权限。
+export function communityPageFor(path: string, can: Can) {
+  const page = summaries.get(path)
+  const full = menu.get(path)
+  return page && full && !can(full) && can(page.permission) ? page : undefined
+}
 
 // 只有已登记的完整路由可继承菜单权限。不能用面包屑或父路径推断权限。
 const routes: Array<[pattern: string, owner: keyof typeof menuPermissions, edit?: string]> = [
@@ -46,7 +57,7 @@ const routes: Array<[pattern: string, owner: keyof typeof menuPermissions, edit?
 export function canVisit(target: string, can: Can): boolean {
   const path = target.split(/[?#]/)[0].replace(/\/+$/, '') || '/'
   const direct = menu.get(path)
-  if (direct) return can(direct)
+  if (direct) return can(direct) || !!communityPageFor(path, can)
   const rule = routes.find(([pattern]) => matchPath(pattern, path))
   if (!rule) return false
   const [, owner, edit] = rule
@@ -54,7 +65,7 @@ export function canVisit(target: string, can: Can): boolean {
 }
 
 export function firstAllowedPage(can: Can, group = ''): string | undefined {
-  for (const [path, code] of menu) {
-    if (path.startsWith(group + '/') && can(code)) return path
+  for (const path of menu.keys()) {
+    if (path.startsWith(group + '/') && canVisit(path, can)) return path
   }
 }

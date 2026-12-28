@@ -20,6 +20,7 @@ from database.migrations.iam import _iam_tables_for_schema, ensure_iam_user_view
 
 from api.deps import get_current_user
 from api.v1.iam import router
+from iam.catalog import builtin_permissions
 from iam.models import IAM_TABLES, AuthorizationAudit, CustomRole, ReportShare, UserRole
 from iam.sessions import begin_session
 from iam.shares import ShareOptions, issue_share, resolve_share, revoke_shares
@@ -28,6 +29,7 @@ from infrastructure.db.base import get_db
 from infrastructure.persistence.models import ActionsModulePermission, Base, TokenBlacklist, User
 
 pytestmark = pytest.mark.asyncio
+MEMBER_DEFAULTS = sorted(builtin_permissions("user"))
 
 
 class TestDBSession:
@@ -228,6 +230,7 @@ async def test_builtin_menu_changes_reach_existing_sessions(iam, monkeypatch):
         assert (await client.get(path)).status_code == 403
         preview = await approve(iam.client, body)
         assert preview["affected_users"] == 1 and preview["added"] == permissions
+        assert preview["removed"] == MEMBER_DEFAULTS
         assert (await client.get(path)).status_code == 200
         assert (await client.put(path, json={})).status_code == 403
         rows = (await iam.client.get("/roles")).json()["items"]
@@ -236,10 +239,22 @@ async def test_builtin_menu_changes_reach_existing_sessions(iam, monkeypatch):
         assert member["builtin"] and member["version"] == 1 and member["permissions"] == permissions
         revoked = await approve(iam.client, {**body, "version": 1, "permissions": []})
         assert revoked["removed"] == permissions
+        assert (await effective_access(iam.db, iam.db.sync.get(User, 2)))["permissions"] == []
         assert (await client.get(path)).status_code == 403
     latest = (await iam.client.get("/audit")).json()["items"][0]
     assert latest["action"] == "role.update" and latest["actor_id"] == 1
     assert latest["before"]["permissions"] == permissions and latest["after"]["permissions"] == []
+
+
+async def test_member_can_be_restricted_to_own_records_without_losing_read_or_update(iam):
+    user = iam.db.sync.get(User, 2)
+    original = await effective_access(iam.db, user)
+    own_only = sorted(set(MEMBER_DEFAULTS) - {"ci.failure.update_all"})
+    preview = await approve(iam.client, role(builtin=True, code="user", name="社区成员", permissions=own_only))
+    assert preview["removed"] == ["ci.failure.update_all"] and not preview["added"]
+    reduced = await effective_access(iam.db, user)
+    assert reduced["permissions"] == own_only
+    assert reduced["authorization_version"] != original["authorization_version"]
 
 
 async def test_builtin_admin_policy_replaces_defaults_and_projects_member_role_changes(iam):
@@ -272,7 +287,7 @@ async def test_builtin_change_requires_current_revision_and_member_set(iam):
     client = iam.client
     change = role(builtin=True, code="user", name="社区成员")
     preview = (await client.post("/roles/preview", json=change)).json()
-    assert (await effective_access(iam.db, iam.db.sync.get(User, 2)))["permissions"] == []
+    assert (await effective_access(iam.db, iam.db.sync.get(User, 2)))["permissions"] == MEMBER_DEFAULTS
     await approve(client, await member_change(client, 3, role="user"), "/users/3")
     assert (await client.put("/roles", json={**change, "preview_token": preview["preview_token"]})).status_code == 409
     member_before = await member_change(client)
@@ -291,7 +306,7 @@ async def test_builtin_policies_cannot_be_assigned_as_custom_roles_or_changed_wi
     for code in ("admin", "user", "super_admin"):
         draft = await member_change(client, roles=[code])
         assert (await client.post("/users/2/preview", json=draft)).status_code == 422
-    assert (await effective_access(iam.db, iam.db.sync.get(User, 2)))["permissions"] == []
+    assert (await effective_access(iam.db, iam.db.sync.get(User, 2)))["permissions"] == MEMBER_DEFAULTS
     assert len((await client.get("/audit")).json()["items"]) == 1
 
 
@@ -313,14 +328,14 @@ async def test_effective_access_and_audit_follow_assignment_and_revocation(iam):
     client = iam.client
     user = iam.db.sync.get(User, 2)
     baseline = await effective_access(iam.db, user)
-    assert baseline["permissions"] == []
+    assert baseline["permissions"] == MEMBER_DEFAULTS
     await approve(client, role())
     await approve(client, role(code="runner", name="调度员", permissions=["actions.command.read", "actions.command.run"]))
     body = await member_change(client, roles=["reader", "runner"], actions_permission=True)
     preview = await approve(client, body, "/users/2")
     assert preview["added"] == ["actions.command.read", "actions.command.run", "project.read"]
     access = await effective_access(iam.db, user)
-    assert access["permissions"] == preview["added"] and access["actions_permission"]
+    assert access["permissions"] == sorted(MEMBER_DEFAULTS + preview["added"]) and access["actions_permission"]
     assert access["authorization_version"] != baseline["authorization_version"]
     assert access["roles"] == ["user", "reader", "runner"]
     roles = (await client.get("/roles")).json()["items"]
@@ -336,7 +351,7 @@ async def test_effective_access_and_audit_follow_assignment_and_revocation(iam):
 
     await approve(client, await member_change(client, roles=[], actions_permission=False), "/users/2")
     revoked = await effective_access(iam.db, user)
-    assert revoked["permissions"] == [] and not revoked["actions_permission"]
+    assert revoked["permissions"] == MEMBER_DEFAULTS and not revoked["actions_permission"]
     assert revoked["authorization_version"] != baseline["authorization_version"]
     await approve(client, role(version=2, remove=True))
     records = (await client.get("/audit")).json()["items"]
@@ -406,7 +421,7 @@ async def test_non_delegable_stored_permissions_never_grant_admin_rights(iam):
     db.add(CustomRole(id=1, code="old", name="旧角色", permissions=["iam.role.read", "project.read"]))
     db.add(UserRole(user_id=2, role_id=1))
     await db.commit()
-    assert (await effective_access(db, db.sync.get(User, 2)))["permissions"] == ["project.read"]
+    assert (await effective_access(db, db.sync.get(User, 2)))["permissions"] == sorted(MEMBER_DEFAULTS + ["project.read"])
     await audit(db, 1, "rollback", "user:2", {}, {}, "事务取消")
     db.sync.flush()
     await db.rollback()
@@ -421,7 +436,7 @@ async def test_role_expiry_is_utc_and_takes_effect_without_a_new_session(iam):
     await approve(client, assignment, "/users/2")
     user = iam.db.sync.get(User, 2)
     initial = await effective_access(iam.db, user)
-    assert initial["permissions"] == ["project.read"]
+    assert initial["permissions"] == sorted(MEMBER_DEFAULTS + ["project.read"])
     assert initial["role_expirations"] == {"reader": deadline.replace(tzinfo=None).isoformat() + "Z"}
     # An unrelated edit must not silently turn a temporary grant into a permanent one.
     await approve(client, await member_change(client, actions_permission=True), "/users/2")
@@ -432,11 +447,11 @@ async def test_role_expiry_is_utc_and_takes_effect_without_a_new_session(iam):
     binding.expires_at = datetime.now(UTC).replace(tzinfo=None) - timedelta(seconds=1)
     await iam.db.commit()
     expired = await effective_access(iam.db, user)
-    assert expired["permissions"] == [] and expired["roles"] == ["user"]
+    assert expired["permissions"] == MEMBER_DEFAULTS and expired["roles"] == ["user"]
     assert expired["authorization_version"] != current["authorization_version"]
     renew = await member_change(client, roles=["reader"], role_expirations={"reader": None})
     await approve(client, renew, "/users/2")
-    assert (await effective_access(iam.db, user))["permissions"] == ["project.read"]
+    assert (await effective_access(iam.db, user))["permissions"] == sorted(MEMBER_DEFAULTS + ["project.read"])
 
 
 @pytest.mark.parametrize("expiration", ["2020-01-01T00:00:00Z", "2099-01-01T00:00:00"])

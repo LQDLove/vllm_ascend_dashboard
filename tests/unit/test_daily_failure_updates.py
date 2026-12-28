@@ -9,11 +9,13 @@ from api.v1.ci import batch_update_failure_status, router, update_failure_status
 from contracts.schemas import DailyFailureBatchUpdateRequest, DailyFailureUpdateRequest
 
 
-def _request(*, assign: bool = False) -> Request:
+def _request(*, assign: bool = False, update_all: bool = False) -> Request:
     request = Request({"type": "http"})
     grants = {"ci.failure.read", "ci.failure.update", "ci.failure.batch_update"}
     if assign:
         grants.add("ci.failure.assign")
+    if update_all:
+        grants.add("ci.failure.update_all")
     request.state.grants = frozenset(grants)
     return request
 
@@ -61,7 +63,52 @@ def test_batch_ids_are_declared_as_query_parameters(path: str):
 
 
 @pytest.mark.asyncio
-async def test_delegation_does_not_allow_transfer_or_partial_update():
+@pytest.mark.parametrize("owner", ["bob", None])
+async def test_update_all_allows_single_edit_without_reassignment_until_revoked(owner):
+    record = _record(1, owner)
+    db = AsyncMock()
+    db.execute.return_value = SimpleNamespace(scalar_one_or_none=lambda: record)
+    user = SimpleNamespace(username="alice", role="user")
+    request = _request(update_all=True)
+
+    for new_owner in ("alice", None):
+        with pytest.raises(HTTPException) as denied:
+            await update_failure_status(
+                record.id, DailyFailureUpdateRequest(owner=new_owner, notes="blocked"), request, user, db,
+            )
+        assert denied.value.status_code == 403
+        assert record.owner == owner and record.notes is None
+        db.commit.assert_not_awaited()
+
+    response = await update_failure_status(
+        record.id, DailyFailureUpdateRequest(processing_status="处理中", notes="investigating"), request, user, db,
+    )
+    assert response.owner == owner
+    assert response.processing_status == "处理中" and response.notes == "investigating"
+    assert response.updated_by == "alice" and response.status_updated_at is not None
+
+    with pytest.raises(HTTPException) as denied:
+        await update_failure_status(record.id, DailyFailureUpdateRequest(notes="blocked"), _request(), user, db)
+    assert denied.value.status_code == 403
+    assert record.notes == "investigating"
+    db.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_owner_can_still_edit_without_update_all():
+    record = _record(1, "alice")
+    db = AsyncMock()
+    db.execute.return_value = SimpleNamespace(scalar_one_or_none=lambda: record)
+    user = SimpleNamespace(username="alice", role="user")
+
+    await update_failure_status(record.id, DailyFailureUpdateRequest(notes="changed"), _request(), user, db)
+    assert record.notes == "changed"
+    db.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("update_all", [False, True])
+async def test_delegation_does_not_allow_transfer_or_partial_update(update_all):
     records = [_record(1, "alice"), _record(2, "bob")]
     db = AsyncMock()
     db.execute.return_value = SimpleNamespace(
@@ -72,14 +119,14 @@ async def test_delegation_does_not_allow_transfer_or_partial_update():
     with pytest.raises(HTTPException) as denied:
         await batch_update_failure_status(
             ids=[1, 2], update=DailyFailureBatchUpdateRequest(notes="changed"), current_user=user, db=db,
-            request=_request(),
+            request=_request(update_all=update_all),
         )
     assert denied.value.status_code == 403
     assert all(record.notes is None for record in records)
     with pytest.raises(HTTPException) as denied:
         await update_failure_status(
             record_id=1, update=DailyFailureUpdateRequest(owner=None), current_user=user, db=db,
-            request=_request(),
+            request=_request(update_all=update_all),
         )
     assert denied.value.status_code == 403
     assert records[0].owner == "alice"

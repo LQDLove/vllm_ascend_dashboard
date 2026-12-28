@@ -1,4 +1,4 @@
-import { useQuery, type UseQueryResult } from '@tanstack/react-query'
+import { useQueries, useQuery, type UseQueryResult } from '@tanstack/react-query'
 import { Button, Empty, Tag } from 'antd'
 import {
   AlertOutlined, AppstoreOutlined, ArrowRightOutlined, CheckCircleOutlined,
@@ -19,6 +19,8 @@ import { getSystemStatus } from '../services/systemConfig'
 import { formatDuration, renderConclusionTag, renderStatusTag } from '../utils/ciRenderers'
 import { preloadRoute } from '../utils/routePreload'
 import { formatTimezone } from '../utils/timezone'
+import { communityPageFor } from '../utils/routeAccess'
+import { summaryQuery, type SummaryRow } from './community/data'
 import './OperationsOverview.css'
 
 const blocked = new Set(['failure', 'timed_out', 'startup_failure', 'action_required'])
@@ -201,6 +203,24 @@ function ActivityCard({ project, title, query }: {
   )
 }
 
+const communityMetrics = [
+  { path: '/ci/workflow-status', title: 'CI 运行成功', sample: '最近运行', field: 'conclusion', match: 'success' },
+  { path: '/pr-pipeline', title: '开放的 PR', sample: '最近更新', field: 'state', match: 'open' },
+  { path: '/models', title: '模型验证成功', sample: '启用模型', field: 'status', match: 'success' },
+]
+
+function CommunityMetric({ metric, query }: {
+  metric: typeof communityMetrics[number]
+  query: UseQueryResult<SummaryRow[]>
+}) {
+  const rows = query.data ?? []
+  const count = rows.filter(row => row[metric.field] === metric.match).length
+  const note = query.isError ? (query.data ? '刷新失败，显示上次结果' : '加载失败，请刷新') :
+    query.isLoading ? '正在加载' : rows.length ? `${metric.sample} · 共 ${rows.length} 条` : '暂无数据'
+  const measured = rows.some(row => row[metric.field] != null)
+  return <Metric title={metric.title} value={measured ? count : '—'} note={note} to={metric.path} />
+}
+
 export default function OperationsOverview() {
   const can = usePermissions()
   const canSeeCI = can('ci.workflow.read')
@@ -213,8 +233,14 @@ export default function OperationsOverview() {
   const yesterday = dayjs().subtract(1, 'day').format('YYYY-MM-DD')
   const ascend = useDailyData('ascend', yesterday, canSeeProjects)
   const vllm = useDailyData('vllm', yesterday, canSeeProjects)
+  const summaries = communityMetrics.flatMap(metric => {
+    const page = communityPageFor(metric.path, can)
+    return page ? [{ metric, source: page.source }] : []
+  })
+  const summaryResults = useQueries({ queries: summaries.map(({ source }) => summaryQuery(source)) })
   // 手动 refetch 会绕过 enabled；刷新列表也必须只包含获准的查询。
   const queries = [
+    ...summaryResults,
     ...(canSeeCI ? [ci] : []),
     ...(canSeeModels ? [models] : []),
     ...(canSeeStatus ? [system] : []),
@@ -288,11 +314,17 @@ export default function OperationsOverview() {
           </Button>
         </div>
       </header>
-      {!canSeeCI && !canSeeModels && !canSeeProjects && <Empty description="当前账号暂无可展示的看板数据" />}
+      {!canSeeCI && !canSeeModels && !canSeeProjects && !summaries.length && <Empty description="当前账号暂无可展示的看板数据" />}
       {canSeeStatus && system.isError && <QueryFailure subject="服务状态" error={system.error} hasData={!!system.data}
         retrying={system.isFetching} onRetry={() => system.refetch()} />}
       {initialLoad ? <LoadingState layout="page" label="正在加载运营总览" /> : (
         <>
+          {summaries.length > 0 && (
+            <section className="ws-kpi-band ops-summary" aria-label="社区概览">
+              {summaries.map(({ metric }, index) =>
+                <CommunityMetric key={metric.path} metric={metric} query={summaryResults[index]} />)}
+            </section>
+          )}
           {(canSeeCI || canSeeModels) && (
             <section className={`ws-kpi-band ws-kpi-band--cols-${(canSeeCI ? 3 : 0) + Number(canSeeModels)} ops-summary`} aria-label="关键运营指标">
               {refreshing && <RefreshProgress label="正在刷新运营总览" />}

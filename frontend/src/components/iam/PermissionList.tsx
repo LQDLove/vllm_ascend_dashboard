@@ -2,10 +2,16 @@ import { useState } from 'react'
 import { Checkbox, Empty, Flex, Input, Segmented, Select, Tag, Typography } from 'antd'
 import { SearchOutlined } from '@ant-design/icons'
 import menuPermissions from '../../permissions.json'
+import communityPages from '../../communityPages.json'
 import type { Permission } from '../../services/iam'
 import { canDelegate, changeSelection } from './selection'
 
-const pages = new Set(Object.values(menuPermissions))
+const pages = new Map(Object.entries(menuPermissions).map(([path, code]) => [code, path]))
+const summaries = new Set<string>()
+for (const [path, { permission }] of Object.entries(communityPages)) {
+  pages.set(permission, path)
+  summaries.add(permission)
+}
 
 interface Props {
   catalog: Permission[]
@@ -26,7 +32,8 @@ export default function PermissionList({ catalog, baseRole, value = [], onChange
   const selected = new Set(value)
   const eligible = catalog.filter((item) => onChange ? canDelegate(item, baseRole) : selected.has(item.code))
   const available = baseRole ? eligible.filter((item) => pages.has(item.code) === pagesOnly) : eligible
-  const pageCount = value.filter((code) => pages.has(code)).length
+  const selectedPages = value.filter((code) => pages.has(code))
+  const pageCount = new Set(selectedPages.map((code) => pages.get(code))).size
   const selectedCount = available.filter((item) => selected.has(item.code)).length
   const needle = search.trim().toLowerCase()
   const groups = new Map<string, Permission[]>()
@@ -48,7 +55,7 @@ export default function PermissionList({ catalog, baseRole, value = [], onChange
           setOnlySelected(false)
         }} options={[
           { value: 'pages', label: `页面（已选 ${pageCount}）` },
-          { value: 'actions', label: `操作（已选 ${value.length - pageCount}）` },
+          { value: 'actions', label: `操作（已选 ${value.length - selectedPages.length}）` },
         ]} />
       )}
       <Flex wrap gap={8} align="center">
@@ -80,7 +87,7 @@ export default function PermissionList({ catalog, baseRole, value = [], onChange
       </Flex>
       {onChange && (
         <Typography.Text type="secondary">
-          {pagesOnly ? '勾选页面即可访问，操作需单独授权。取消页面会同时移除依赖它的操作。' :
+          {pagesOnly ? '社区只读仅展示摘要。同时拥有完整查看时，以完整页面为准。取消页面会同时移除依赖它的操作。' :
             '勾选操作会补选依赖的页面和权限；取消依赖会同步移除相关操作。'}
         </Typography.Text>
       )}
@@ -96,7 +103,9 @@ export default function PermissionList({ catalog, baseRole, value = [], onChange
                 <Flex vertical gap={2}>
                   <Flex wrap gap={6} align="center">
                     <span>{pagesOnly ? item.feature : item.name}</span>
-                    {onChange && item.level === 'D' && <Tag color="gold">单独授权</Tag>}
+                    {pagesOnly && summaries.has(item.code) && <Tag color="blue">社区只读</Tag>}
+                    {pagesOnly && (pages.get(item.code) ?? '') in communityPages && !summaries.has(item.code) && <Tag>完整查看</Tag>}
+                    {onChange && item.level === 'D' && !summaries.has(item.code) && <Tag color="gold">单独授权</Tag>}
                     {onChange && item.level === 'M' && <Tag color="blue">运维</Tag>}
                     {!pagesOnly && <Typography.Text type="secondary" style={{ fontSize: 12 }}>{item.code}</Typography.Text>}
                   </Flex>

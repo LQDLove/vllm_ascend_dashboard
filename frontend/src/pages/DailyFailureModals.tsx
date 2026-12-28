@@ -120,7 +120,7 @@ export function DailyFailureAnalysisView({
   failure: React.ReactNode
   displayMode: 'list' | 'analysis'
   setDisplayMode: (mode: 'list' | 'analysis') => void
-  openExportModal: () => void
+  openExportModal?: () => void
   chartData: DailyFailureChartData
   breakdownDimension: 'workflow' | 'owner'
   setBreakdownDimension: (dim: 'workflow' | 'owner') => void
@@ -141,13 +141,13 @@ export function DailyFailureAnalysisView({
           variant="borderless"
           extra={(
             <Space size={8}>
-              <Button
+              {openExportModal && <Button
                 size="small"
                 icon={<DownloadOutlined />}
                 onClick={openExportModal}
               >
                 导出 Excel
-              </Button>
+              </Button>}
               <Segmented
                 size="small"
                 value={displayMode}
@@ -675,38 +675,17 @@ export function DailyFailureSingleEditModal({
   return (
     <Modal
       title={<Space><EditOutlined /><span>更新失败记录</span></Space>}
+      centered
       open={!!editingJob}
       onOk={onOk}
       onCancel={onCancel}
       confirmLoading={confirmLoading}
       okText="保存"
       cancelText="取消"
-      width={480}
+      width={540}
     >
       {editingJob && (
-        <Space direction="vertical" size={16} style={{ width: '100%' }}>
-          <div>
-            <Text type="secondary">处理时间：</Text>
-            <DatePicker
-              value={editProcessingTime}
-              onChange={setEditProcessingTime}
-              showTime
-              allowClear
-              format="YYYY-MM-DD HH:mm:ss"
-              style={{ width: '100%', marginTop: 4 }}
-            />
-          </div>
-          <div>
-            <Text type="secondary">闭环时间：</Text>
-            <DatePicker
-              value={editClosureTime}
-              onChange={setEditClosureTime}
-              showTime
-              allowClear
-              format="YYYY-MM-DD HH:mm:ss"
-              style={{ width: '100%', marginTop: 4 }}
-            />
-          </div>
+        <Space direction="vertical" size={12} style={{ width: '100%', overflowWrap: 'anywhere' }}>
           <div>
             <Text strong>{editingJob.workflow_name}</Text>
             <Text type="secondary"> / </Text>
@@ -728,6 +707,12 @@ export function DailyFailureSingleEditModal({
           <div>
             <Text type="secondary">失败时间：</Text>
             <Text>{editingJob.started_at ? formatTimezone(editingJob.started_at, 'YYYY-MM-DD HH:mm:ss') : '-'}</Text>
+            {editingJob.updated_by && (
+              <div>
+                <Text type="secondary">上次更新：</Text>
+                <Text>{editingJob.updated_by}{editingJob.status_updated_at && ` · ${formatTimezone(editingJob.status_updated_at, 'YYYY-MM-DD HH:mm:ss')}`}</Text>
+              </div>
+            )}
           </div>
           <div>
             <Text type="secondary">处理状态：</Text>
@@ -786,6 +771,30 @@ export function DailyFailureSingleEditModal({
               style={{ marginTop: 4 }}
             />
           </div>
+          <Row gutter={[12, 12]}>
+            <Col xs={24} sm={12}>
+              <Text type="secondary">处理时间：</Text>
+              <DatePicker
+                value={editProcessingTime}
+                onChange={setEditProcessingTime}
+                showTime
+                allowClear
+                format="YYYY-MM-DD HH:mm:ss"
+                style={{ width: '100%', marginTop: 4 }}
+              />
+            </Col>
+            <Col xs={24} sm={12}>
+              <Text type="secondary">闭环时间：</Text>
+              <DatePicker
+                value={editClosureTime}
+                onChange={setEditClosureTime}
+                showTime
+                allowClear
+                format="YYYY-MM-DD HH:mm:ss"
+                style={{ width: '100%', marginTop: 4 }}
+              />
+            </Col>
+          </Row>
         </Space>
       )}
     </Modal>

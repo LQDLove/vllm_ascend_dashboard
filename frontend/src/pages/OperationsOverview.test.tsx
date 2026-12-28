@@ -14,6 +14,8 @@ const allPermissions = [
 function renderOverview(workflows: WorkflowLatestResult[], models: ModelLatestResult[] = [], permissions = allPermissions) {
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } })
   client.setQueryData(['current-user'], { is_active: true, permissions })
+  client.setQueryData(['community', 'ci-workflows'], [{ conclusion: 'success' }, { conclusion: 'failure' }])
+  client.setQueryData(['community', 'models'], [{ status: 'success' }])
   client.setQueryData(['workflow-latest-results'], workflows)
   client.setQueryData(['models-latest-results'], models)
   client.setQueryData(['system-status'], {
@@ -90,6 +92,17 @@ it('restores the summary, individual runs, model reports and both community proj
   expect(html).toContain('ws-kpi-band')
   expect(html).not.toContain('快速搜索')
   expect(html).not.toContain('Ctrl K')
+})
+
+it('uses just permitted summaries even when cached full results exist', () => {
+  const html = renderOverview([{ workflow_name: 'Restricted-CI', hardware: 'A3', latest_run: null }],
+    [], ['home.read', 'ci.workflow.summary'])
+  expect(html).toContain('CI 运行成功')
+  expect(html).toContain('最近运行 · 共 2 条')
+  expect(html).toContain('href="/ci/workflow-status"')
+  expect(html).not.toMatch(/Restricted-CI|模型验证|暂无可展示|\/ci\/runs\//)
+  const full = renderOverview([], [], [...allPermissions, 'ci.workflow.summary', 'model.summary'])
+  expect(full).not.toContain('社区概览')
 })
 
 it('does not render cached module data or shortcuts after permissions are revoked', () => {

@@ -5,7 +5,7 @@ import {
   Table,
   Button,
   Modal,
-  message,
+  message as antdMessage,
   Segmented,
 } from 'antd'
 import {
@@ -60,6 +60,8 @@ import {
   DAILY_FAILURE_VISIBLE_COLS_KEY,
   EXPORT_COLUMNS,
   buildDailyFailureXlsxBlob,
+  canEditDailyFailure,
+  changedFailureFields,
   computeGroupRowSpans,
   dedupeLatestPerRun,
   filterDailyFailureJobs,
@@ -85,6 +87,7 @@ import {
 } from './dailyFailureHelpers'
 
 function DailyFailureTracking() {
+  const [message, messageContext] = antdMessage.useMessage()
   const chartPalette = useChartPalette()
   const [searchParams, setSearchParams] = useSearchParams()
   const [savedPreferences] = useState(readDailyFailurePreferences)
@@ -111,7 +114,10 @@ function DailyFailureTracking() {
     savedPreferences.breakdownDimension === 'owner' ? 'owner' : 'workflow'
   ))
   const [detailFilter, setDetailFilter] = useState<FailureDetailFilter | null>(null)
-  const [exportModalOpen, setExportModalOpen] = useState(false)
+  const can = usePermissions()
+  const canExport = can('ci.failure.export')
+  const [exportRequested, setExportModalOpen] = useState(false)
+  const exportModalOpen = canExport && exportRequested
   const [reuseTableColumns, setReuseTableColumns] = useState<boolean>(readStoredReuseTableCols)
   const [exportColumns, setExportColumns] = useState<string[]>(readStoredExportColumns)
   const [exportScope, setExportScope] = useState<'selected' | 'all'>('all')
@@ -270,7 +276,6 @@ function DailyFailureTracking() {
     return Array.from(new Set(ids)).sort((a, b) => a - b)
   }, [pageData?.items])
 
-  const can = usePermissions()
   const canReport = can('ci.failure.report')
   const canAssign = can('ci.failure.assign')
   const canSelect = ['batch_update', 'analyze_batch', 'delete', 'export'].some(action => can('ci.failure.' + action))
@@ -302,9 +307,7 @@ function DailyFailureTracking() {
   const batchAnalyzeMutation = useBatchAnalyzeDailyFailures()
   const deleteFailuresMutation = useDeleteDailyFailures()
   const { data: currentUser } = useCurrentUser()
-  const canUpdate = (job: DailyFailureJob) => can('ci.failure.update') && (
-    canAssign || (!!job.owner && job.owner === currentUser?.username)
-  )
+  const canUpdate = useCallback((job: DailyFailureJob) => canEditDailyFailure(can, currentUser, job), [can, currentUser])
   const [submittingJobIds, setSubmittingJobIds] = useState<Set<number>>(() => new Set())
   const [cancellingJobIds, setCancellingJobIds] = useState<Set<number>>(() => new Set())
   const [analysisModalState, setAnalysisModalState] = useState<{
@@ -415,7 +418,8 @@ function DailyFailureTracking() {
     }
   }
 
-  ;(window as Window & { __openEditDailyFailure?: (job: DailyFailureJob) => void }).__openEditDailyFailure = (job: DailyFailureJob) => {
+  const openSingleEdit = useCallback((job: DailyFailureJob) => {
+    if (!canUpdate(job)) return
     setEditingJob(job)
     setEditStatus(job.processing_status)
     setEditOwner(job.owner || '')
@@ -425,24 +429,26 @@ function DailyFailureTracking() {
     setEditNotes(job.notes || '')
     setEditProcessingTime(job.processing_time ? dayjs(job.processing_time) : null)
     setEditClosureTime(job.closure_time ? dayjs(job.closure_time) : null)
-  }
+  }, [canUpdate])
 
   const handleSaveStatus = async () => {
-    if (!editingJob) return
+    if (!editingJob || !canUpdate(editingJob)) return
+    const changes = changedFailureFields(editingJob, {
+      processing_status: editStatus,
+      ...(canAssign ? { owner: editOwner.trim() || null } : {}),
+      problem_category: formatProblemCategories(editProblemCategory),
+      is_ci_issue: editIsCiIssue === 'yes' ? true : editIsCiIssue === 'no' ? false : null,
+      related_pr: editRelatedPr || null,
+      notes: editNotes || null,
+      processing_time: editProcessingTime?.toISOString() || null,
+      closure_time: editClosureTime?.toISOString() || null,
+    })
+    if (Object.keys(changes).length === 0) {
+      setEditingJob(null)
+      return
+    }
     try {
-      await updateMutation.mutateAsync({
-        jobDbId: editingJob.id,
-        data: {
-          processing_status: editStatus,
-          ...(canAssign ? { owner: editOwner.trim() || null } : {}),
-          problem_category: formatProblemCategories(editProblemCategory),
-          is_ci_issue: editIsCiIssue === 'yes' ? true : editIsCiIssue === 'no' ? false : null,
-          related_pr: editRelatedPr || null,
-          notes: editNotes || null,
-          processing_time: editProcessingTime?.toISOString() || null,
-          closure_time: editClosureTime?.toISOString() || null,
-        },
-      })
+      await updateMutation.mutateAsync({ jobDbId: editingJob.id, data: changes })
       message.success('失败记录已更新')
       setEditingJob(null)
     } catch (error) {
@@ -462,7 +468,7 @@ function DailyFailureTracking() {
           _date: job.report_date || '',
           ...(exportMeta.url ? { _ai_analysis_url: exportMeta.url } : {}),
           ...(exportMeta.text && !job.ai_analysis_report ? { ai_analysis_report: exportMeta.text } : {}),
-          ...(draft ? { ...draft, ...(draft.progress !== undefined ? { notes: draft.progress } : {}) } : {}),
+          ...draft,
         }
       })
   }, [analysisByJobId, fieldDrafts, pageData])
@@ -481,7 +487,7 @@ function DailyFailureTracking() {
           _date: day.date,
           ...(exportMeta.url ? { _ai_analysis_url: exportMeta.url } : {}),
           ...(exportMeta.text && !job.ai_analysis_report ? { ai_analysis_report: exportMeta.text } : {}),
-          ...(draft ? { ...draft, ...(draft.progress !== undefined ? { notes: draft.progress } : {}) } : {}),
+          ...draft,
         }
       }))
     return dedupeLatestPerRun(flattened).sort((a, b) => {
@@ -695,7 +701,7 @@ function DailyFailureTracking() {
         return next
       })
     }
-  }, [analysisByJobId, analyzeMutation, handleOpenAnalysis, can])
+  }, [analysisByJobId, analyzeMutation, handleOpenAnalysis, can, message])
 
   const handleCancelRow = useCallback(async (record: DailyFailureRow) => {
     if (!can('ci.failure.cancel') || !record.job_id) return
@@ -716,7 +722,7 @@ function DailyFailureTracking() {
         return next
       })
     }
-  }, [cancelMutation, can])
+  }, [cancelMutation, can, message])
 
   const handleBatchAnalyze = async () => {
     if (!can('ci.failure.analyze_batch')) return
@@ -768,18 +774,11 @@ function DailyFailureTracking() {
   }
 
   const handleUpdateProgress = async (record: DailyFailureRow, nextText: string) => {
-    setFieldDrafts(prev => ({ ...prev, [record.id]: { ...prev[record.id], progress: nextText } }))
+    if (!canUpdate(record)) return
     try {
       await updateMutation.mutateAsync({
         jobDbId: record.id,
-        data: {
-          processing_status: record.processing_status,
-          problem_category: record.problem_category,
-          related_pr: record.related_pr,
-          notes: nextText || null,
-          processing_time: record.processing_time,
-          closure_time: record.closure_time,
-        },
+        data: { notes: nextText || null },
       })
       message.success('进展已保存')
     } catch (error) {
@@ -788,6 +787,7 @@ function DailyFailureTracking() {
   }
 
   const handleUpdateInlineField = async (record: DailyFailureRow, patch: InlineRowUpdates) => {
+    if (!canUpdate(record)) return
     if ('is_ci_issue' in patch) {
       const prevDraftValue = fieldDrafts[record.id]?.is_ci_issue
       setFieldDrafts(prev => ({
@@ -937,6 +937,7 @@ function DailyFailureTracking() {
   const visibleColumnKeySet = useMemo(() => new Set(visibleColumnKeys), [visibleColumnKeys])
 
   const openExportModal = () => {
+    if (!canExport) return
     setExportScope(selectedRowKeys.length > 0 ? 'selected' : 'all')
     if (reuseTableColumns) {
       setExportColumns(mapVisibleColsToExportCols(visibleColumnKeys))
@@ -953,6 +954,7 @@ function DailyFailureTracking() {
   }
 
   const handleConfirmExport = () => {
+    if (!canExport) return
     const chosenCols = EXPORT_COLUMNS.filter(col => exportColumns.includes(col.key))
     if (chosenCols.length === 0) {
       message.warning('请至少勾选一列需要导出的字段')
@@ -1002,7 +1004,7 @@ function DailyFailureTracking() {
     } catch {
       // ignore storage quota errors
     }
-  }, [])
+  }, [message])
 
   const tableColumns = useMemo(() => {
     const allCols = buildJobColumns(
@@ -1016,6 +1018,7 @@ function DailyFailureTracking() {
       (record) => { void handleAnalyzeRow(record) },
       (record) => { void handleCancelRow(record) },
       handleOpenAnalysis,
+      openSingleEdit,
       (record) => { void handleDeleteRows([record.id]) },
       (record, nextText) => { void handleUpdateProgress(record, nextText) },
       (record, patch) => { void handleUpdateInlineField(record, patch) },
@@ -1023,11 +1026,11 @@ function DailyFailureTracking() {
     )
     return allCols.filter((col) => {
       if (col.key === 'ai_analysis_report' && !canReport) return false
-      if (col.key === 'actions' && !['delete', 'analyze', 'cancel'].some(action => can('ci.failure.' + action))) return false
+      if (col.key === 'actions' && !['update', 'delete', 'analyze', 'cancel'].some(action => can('ci.failure.' + action))) return false
       return visibleColumnKeySet.has(String(col.key))
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pageRowSpans, groupRowIds, selectedIdSet, analysisByJobId, submittingJobIds, cancellingJobIds, visibleColumnKeySet, handleToggleGroupSelect, handleAnalyzeRow, handleCancelRow, handleOpenAnalysis, can, currentUser?.username, canSelect])
+  }, [pageRowSpans, groupRowIds, selectedIdSet, analysisByJobId, submittingJobIds, cancellingJobIds, visibleColumnKeySet, handleToggleGroupSelect, handleAnalyzeRow, handleCancelRow, handleOpenAnalysis, openSingleEdit, can, canUpdate, canSelect])
 
   const normalizeFilters = useCallback((values: FailureTrackingFilters): FailureTrackingFilters => ({
     branches: values.branches?.length ? values.branches : undefined,
@@ -1084,6 +1087,7 @@ function DailyFailureTracking() {
 
   return (
     <div className={displayMode === 'list' ? 'ci-board-section daily-cases-pro-table ci-viewport-section ws-container-scope ws-stack' : 'ci-board-section daily-cases-pro-table ws-container-scope ws-stack'}>
+      {messageContext}
       <DailyFailureFilterBar
         dateRange={dateRange}
         handleDateChange={handleDateChange}
@@ -1110,7 +1114,7 @@ function DailyFailureTracking() {
             )}
             displayMode={displayMode}
             setDisplayMode={setDisplayMode}
-            openExportModal={openExportModal}
+            openExportModal={canExport ? openExportModal : undefined}
             chartData={chartData}
             breakdownDimension={breakdownDimension}
             setBreakdownDimension={setBreakdownDimension}
@@ -1130,7 +1134,7 @@ function DailyFailureTracking() {
           )}
           displayMode={displayMode}
           setDisplayMode={setDisplayMode}
-          openExportModal={openExportModal}
+          openExportModal={canExport ? openExportModal : undefined}
           chartData={chartData}
           breakdownDimension={breakdownDimension}
           setBreakdownDimension={setBreakdownDimension}
@@ -1192,7 +1196,7 @@ function DailyFailureTracking() {
               )}
             </div>
             <div className="ws-command-bar__end">
-              {can('ci.failure.export') && <><Button size="small" icon={<DownloadOutlined />} onClick={openExportModal}>
+              {canExport && <><Button size="small" icon={<DownloadOutlined />} onClick={openExportModal}>
                 导出 Excel
               </Button>
               <span className="ws-command-bar__divider" aria-hidden="true" /></>}
@@ -1332,7 +1336,7 @@ function DailyFailureTracking() {
       />
 
       <DailyFailureSingleEditModal
-        editingJob={editingJob}
+        editingJob={editingJob && canUpdate(editingJob) ? editingJob : null}
         confirmLoading={updateMutation.isPending}
         onOk={handleSaveStatus}
         onCancel={() => setEditingJob(null)}

@@ -40,7 +40,7 @@ function createMemoryStorage(): Storage {
 
 describe('commandPalette helpers', () => {
   const all = () => true
-  const partial = (code: string) => !['iam.user.read', 'system.read', 'contributor.read'].includes(code)
+  const partial = (code: string) => !['iam.user.read', 'system.read', 'contributor.read', 'contributor.summary'].includes(code)
   const standard = permissionCheck(['runner.read', 'ci.workflow.read'])
 
   it('flattens permission-filtered navigation leaves without dynamic detail routes or duplicates', () => {
