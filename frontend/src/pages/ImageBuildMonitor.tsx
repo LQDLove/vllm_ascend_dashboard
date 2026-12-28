@@ -2481,13 +2481,13 @@ export default function ImageBuildMonitor() {
         okText={editing ? '保存' : '创建'}
         cancelText="取消"
         confirmLoading={saveMutation.isPending}
-        width={760}
+        width={880}
+        styles={{ body: { overflowX: 'hidden' } }}
         destroyOnClose
       >
         <Form
           form={form}
           layout="vertical"
-          requiredMark="optional"
           onFinish={(values) => saveMutation.mutate(values)}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, margin: '4px 0 14px' }}>
