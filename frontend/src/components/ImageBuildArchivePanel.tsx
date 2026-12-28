@@ -316,10 +316,6 @@ function BatchCard({ batch, group, archivedAt, defaultOpen = false }: BatchCardP
         <Space wrap size={8}>
           <span style={{ fontWeight: 700 }}>{batch.archive_date}</span>
           <Tag>{batch.branch}</Tag>
-          <span>{group.workflow_name}</span>
-          <Text type="secondary" style={{ fontSize: 12 }}>
-            {group.repo_owner}/{group.repo_name}
-          </Text>
           <ArchiveBadge
             archived={batch.archived}
             allGreen={batch.all_green}

@@ -45,6 +45,9 @@ class TargetPayload(BaseModel):
     notify_window_end: str = "08:00"
     stuck_threshold_minutes: int = Field(default=180, ge=5, le=2880)
     cooldown_minutes: int = Field(default=60, ge=5, le=10080)
+    auto_retry_enabled: bool = False
+    auto_retry_max_attempts: int = Field(default=2, ge=0, le=5)
+    auto_retry_delay_minutes: int = Field(default=5, ge=0, le=1440)
 
 
 class TestEmailPayload(BaseModel):
@@ -103,6 +106,9 @@ def _apply_payload(target: ImageBuildMonitorTarget, payload: TargetPayload) -> N
     target.notify_window_end = _normalize_hhmm(payload.notify_window_end, "08:00")
     target.stuck_threshold_minutes = payload.stuck_threshold_minutes
     target.cooldown_minutes = payload.cooldown_minutes
+    target.auto_retry_enabled = payload.auto_retry_enabled
+    target.auto_retry_max_attempts = payload.auto_retry_max_attempts
+    target.auto_retry_delay_minutes = payload.auto_retry_delay_minutes
 
 
 async def _validate_lineage_payload(

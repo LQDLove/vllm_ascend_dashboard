@@ -26,6 +26,9 @@ export interface MonitorTarget {
   notify_window_end: string
   stuck_threshold_minutes: number
   cooldown_minutes: number
+  auto_retry_enabled: boolean
+  auto_retry_max_attempts: number
+  auto_retry_delay_minutes: number
   last_checked_at: string | null
   last_check_success_at: string | null
   last_check_error: string | null
@@ -155,6 +158,9 @@ export interface TargetPayload {
   notify_window_end?: string
   stuck_threshold_minutes?: number
   cooldown_minutes?: number
+  auto_retry_enabled?: boolean
+  auto_retry_max_attempts?: number
+  auto_retry_delay_minutes?: number
 }
 
 export interface TargetRun {
@@ -175,6 +181,19 @@ export interface TargetRun {
   analysis?: RunAnalysis | null
   is_presmoke?: boolean
   publication_status?: string
+  retry_events?: RetryEvent[]
+}
+
+export interface RetryEvent {
+  id: number
+  from_attempt: number
+  to_attempt: number | null
+  trigger_type: 'auto' | 'manual' | 'external' | string
+  status: string
+  requested_by: string | null
+  error: string | null
+  created_at: string | null
+  updated_at: string | null
 }
 
 export interface RunAttempt {
@@ -187,6 +206,10 @@ export interface RunAttempt {
   url: string | null
   is_current: boolean
   analysis?: RunAnalysis | null
+  trigger_type?: string | null
+  retry_status?: string | null
+  requested_by?: string | null
+  retry_error?: string | null
 }
 
 export interface RunAttempts {

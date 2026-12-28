@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 
 from apscheduler.triggers.cron import CronTrigger
 from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from image_build import collection_source as image_build_source
@@ -32,12 +33,20 @@ from infrastructure.persistence.models import (
     ImageBuildAlert,
     ImageBuildMonitorArchive,
     ImageBuildMonitorPublication,
+    ImageBuildMonitorRetryEvent,
     ImageBuildMonitorTarget,
     ReleaseBuildGroup,
     ReleaseBuildRun,
     ReleaseWorkflow,
+    WorkflowActionLog,
 )
 from notifications.service import NotificationDispatcher
+from workflow_actions.credentials import get_github_credential
+from workflow_actions.function_policy import (
+    check_github_request_allowed,
+    get_github_policy,
+)
+from workflow_actions.service import _github_request, _UncertainSubmission
 
 logger = logging.getLogger(__name__)
 
@@ -564,6 +573,13 @@ class ImageBuildMonitorService:
             "notify_window_end": getattr(target, "notify_window_end", None) or "08:00",
             "stuck_threshold_minutes": target.stuck_threshold_minutes,
             "cooldown_minutes": target.cooldown_minutes,
+            "auto_retry_enabled": bool(getattr(target, "auto_retry_enabled", False)),
+            "auto_retry_max_attempts": int(
+                getattr(target, "auto_retry_max_attempts", 2) or 0
+            ),
+            "auto_retry_delay_minutes": int(
+                getattr(target, "auto_retry_delay_minutes", 5) or 0
+            ),
             "last_checked_at": _iso(target.last_checked_at),
             "last_check_success_at": _iso(
                 getattr(target, "last_check_success_at", None)
@@ -653,6 +669,21 @@ class ImageBuildMonitorService:
             (int(row.github_run_id), int(row.run_attempt or 1)): row
             for row in publication_rows
         }
+        retry_rows = (
+            await self.db.execute(
+                select(ImageBuildMonitorRetryEvent)
+                .where(
+                    ImageBuildMonitorRetryEvent.target_id == target.id,
+                    ImageBuildMonitorRetryEvent.github_run_id.in_(
+                        [int(run.github_run_id) for run in runs]
+                    ),
+                )
+                .order_by(ImageBuildMonitorRetryEvent.created_at.asc())
+            )
+        ).scalars().all() if runs else []
+        retry_map: dict[int, list[ImageBuildMonitorRetryEvent]] = {}
+        for event in retry_rows:
+            retry_map.setdefault(int(event.github_run_id), []).append(event)
         items = []
         for run in runs:
             item = self._serialize_target_run(wf, run)
@@ -669,6 +700,10 @@ class ImageBuildMonitorService:
             item["publication_status"] = (
                 publication.status if publication is not None else "pending"
             )
+            item["retry_events"] = [
+                self._serialize_retry_event(event)
+                for event in retry_map.get(int(run.github_run_id), [])
+            ]
             items.append(item)
         return {
             "items": items,
@@ -713,9 +748,26 @@ class ImageBuildMonitorService:
         finally:
             await client.close()
 
+        retry_events = (
+            await self.db.execute(
+                select(ImageBuildMonitorRetryEvent)
+                .where(
+                    ImageBuildMonitorRetryEvent.target_id == target.id,
+                    ImageBuildMonitorRetryEvent.github_run_id == github_run_id,
+                )
+                .order_by(ImageBuildMonitorRetryEvent.created_at.asc())
+            )
+        ).scalars().all()
+        retry_by_attempt: dict[int, ImageBuildMonitorRetryEvent] = {}
+        for event in retry_events:
+            to_attempt = getattr(event, "to_attempt", None)
+            if to_attempt:
+                retry_by_attempt[int(to_attempt)] = event
+
         items: list[dict[str, Any]] = []
         for row in attempt_rows:
             number = int(row.get("attempt") or 1)
+            retry_event = retry_by_attempt.get(number)
             items.append(
                 {
                     "attempt": number,
@@ -729,11 +781,16 @@ class ImageBuildMonitorService:
                         f"/actions/runs/{github_run_id}/attempts/{number}"
                     ),
                     "is_current": number == int(run.run_attempt or 1) if run else False,
+                    "trigger_type": retry_event.trigger_type if retry_event else None,
+                    "retry_status": retry_event.status if retry_event else None,
+                    "requested_by": retry_event.requested_by if retry_event else None,
+                    "retry_error": retry_event.error if retry_event else None,
                 }
             )
 
         if not items and run:
             current = int(run.run_attempt or 1)
+            retry_event = retry_by_attempt.get(current)
             items.append(
                 {
                     "attempt": current,
@@ -744,6 +801,10 @@ class ImageBuildMonitorService:
                     "completed_at": _iso(run.completed_at_remote),
                     "url": f"{run_url}/attempts/{current}" if run_url else None,
                     "is_current": True,
+                    "trigger_type": retry_event.trigger_type if retry_event else None,
+                    "retry_status": retry_event.status if retry_event else None,
+                    "requested_by": retry_event.requested_by if retry_event else None,
+                    "retry_error": retry_event.error if retry_event else None,
                 }
             )
 
@@ -794,7 +855,7 @@ class ImageBuildMonitorService:
         wf = await self.db.get(ReleaseWorkflow, target.release_workflow_id)
         if not wf:
             return None
-        synced = await self._sync_recent_runs(wf)
+        synced = await self._sync_recent_runs(wf, target_id=target.id)
         target.last_checked_at = datetime.now(UTC)
         target.last_check_success_at = datetime.now(UTC)
         target.last_check_error = None
@@ -2130,7 +2191,9 @@ class ImageBuildMonitorService:
                 if sync_remote:
                     try:
                         summary["synced_runs"] += await self._sync_recent_runs(
-                            wf, days_back=max(int(target.lookback_days or 2), 2)
+                            wf,
+                            days_back=max(int(target.lookback_days or 2), 2),
+                            target_id=target.id,
                         )
                     except Exception as exc:  # noqa: BLE001
                         logger.warning(
@@ -2178,7 +2241,240 @@ class ImageBuildMonitorService:
         await self.db.commit()
         return summary
 
-    async def _sync_recent_runs(self, wf: ReleaseWorkflow, days_back: int = 2) -> int:
+    @staticmethod
+    def _serialize_retry_event(event: ImageBuildMonitorRetryEvent) -> dict[str, Any]:
+        return {
+            "id": event.id,
+            "from_attempt": event.from_attempt,
+            "to_attempt": event.to_attempt,
+            "trigger_type": event.trigger_type,
+            "status": event.status,
+            "requested_by": event.requested_by,
+            "error": event.error,
+            "created_at": _iso(event.created_at),
+            "updated_at": _iso(event.updated_at),
+        }
+
+    async def _record_observed_retry(
+        self,
+        target_id: int,
+        wf: ReleaseWorkflow,
+        github_run_id: int,
+        from_attempt: int,
+        to_attempt: int,
+    ) -> None:
+        existing = (
+            await self.db.execute(
+                select(ImageBuildMonitorRetryEvent).where(
+                    ImageBuildMonitorRetryEvent.target_id == target_id,
+                    ImageBuildMonitorRetryEvent.github_run_id == github_run_id,
+                    ImageBuildMonitorRetryEvent.from_attempt == from_attempt,
+                )
+            )
+        ).scalars().first()
+        if existing is not None:
+            return
+        action_log = (
+            await self.db.execute(
+                select(WorkflowActionLog)
+                .where(
+                    WorkflowActionLog.action == "失败用例重跑",
+                    WorkflowActionLog.workflow_path.like(
+                        f'%"run_id":"{github_run_id}"%'
+                    ),
+                )
+                .order_by(WorkflowActionLog.created_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        event = ImageBuildMonitorRetryEvent(
+            target_id=target_id,
+            release_workflow_id=wf.id,
+            github_run_id=github_run_id,
+            from_attempt=from_attempt,
+            to_attempt=to_attempt,
+            trigger_type="manual" if action_log is not None else "external",
+            status="observed",
+            requested_by=action_log.username if action_log is not None else None,
+            details={
+                "action_log_id": action_log.id if action_log is not None else None
+            },
+        )
+        try:
+            async with self.db.begin_nested():
+                self.db.add(event)
+                await self.db.flush()
+        except IntegrityError:
+            logger.info(
+                "Retry event already recorded for run %s attempt %s",
+                github_run_id,
+                from_attempt,
+            )
+
+    async def _maybe_auto_retry_failure(
+        self,
+        target: ImageBuildMonitorTarget,
+        wf: ReleaseWorkflow,
+        run: ReleaseBuildRun,
+        now: datetime,
+    ) -> str:
+        if not bool(getattr(target, "auto_retry_enabled", False)):
+            return "disabled"
+        max_attempts = max(int(getattr(target, "auto_retry_max_attempts", 2) or 0), 0)
+        if max_attempts <= 0:
+            return "disabled"
+        if (run.status or "").lower() not in {"failure", "timed_out"}:
+            return "ineligible"
+        attempt = max(int(run.run_attempt or 1), 1)
+        events = (
+            await self.db.execute(
+                select(ImageBuildMonitorRetryEvent)
+                .where(
+                    ImageBuildMonitorRetryEvent.target_id == target.id,
+                    ImageBuildMonitorRetryEvent.github_run_id == run.github_run_id,
+                )
+                .order_by(ImageBuildMonitorRetryEvent.created_at.asc())
+            )
+        ).scalars().all()
+        auto_events = [event for event in events if event.trigger_type == "auto"]
+        if len(auto_events) >= max_attempts:
+            return "exhausted"
+        current = next(
+            (
+                event
+                for event in auto_events
+                if int(event.from_attempt) == attempt
+            ),
+            None,
+        )
+        if current is not None:
+            if current.status in {"requested", "submitted", "uncertain", "accepted"}:
+                created = _as_utc(current.created_at)
+                if (
+                    current.status in {"requested", "submitted", "uncertain"}
+                    and created is not None
+                    and now - created > timedelta(minutes=30)
+                ):
+                    current.status = "failed"
+                    current.error = "未观察到 GitHub run_attempt 增加"
+                    await self.db.commit()
+                    return "failed"
+                return "retrying"
+            return "failed"
+        completed = _as_utc(run.completed_at_remote) or _as_utc(run.created_at_remote)
+        delay = timedelta(
+            minutes=max(int(getattr(target, "auto_retry_delay_minutes", 5) or 0), 0)
+        )
+        if completed is not None and now < completed + delay:
+            return "waiting"
+        endpoint = (
+            f"/repos/{wf.repo_owner}/{wf.repo_name}/actions/runs/"
+            f"{int(run.github_run_id)}/rerun-failed-jobs"
+        )
+        try:
+            credential = await get_github_credential(self.db)
+            check_github_request_allowed("POST", endpoint, await get_github_policy(self.db))
+        except Exception as exc:  # noqa: BLE001
+            event = ImageBuildMonitorRetryEvent(
+                target_id=target.id,
+                release_workflow_id=wf.id,
+                github_run_id=run.github_run_id,
+                from_attempt=attempt,
+                to_attempt=attempt + 1,
+                trigger_type="auto",
+                status="failed",
+                requested_by="system:image-monitor",
+                error=str(exc)[:1000],
+            )
+            try:
+                async with self.db.begin_nested():
+                    self.db.add(event)
+                    await self.db.flush()
+            except IntegrityError:
+                return "retrying"
+            await self.db.commit()
+            return "failed"
+
+        event = ImageBuildMonitorRetryEvent(
+            target_id=target.id,
+            release_workflow_id=wf.id,
+            github_run_id=run.github_run_id,
+            from_attempt=attempt,
+            to_attempt=attempt + 1,
+            trigger_type="auto",
+            status="requested",
+            requested_by="system:image-monitor",
+        )
+        try:
+            async with self.db.begin_nested():
+                self.db.add(event)
+                await self.db.flush()
+        except IntegrityError:
+            return "retrying"
+        await self.db.commit()
+
+        status_code, body, error = await _github_request(
+            credential,
+            "POST",
+            endpoint,
+            audit_source="image_build_monitor_auto_retry",
+        )
+        uncertain = isinstance(error, _UncertainSubmission)
+        if status_code is not None and 200 <= status_code < 300 and not error:
+            event.status = "submitted"
+            event.error = None
+        elif uncertain or status_code is None:
+            event.status = "uncertain"
+            event.error = str(error)[:1000] if error else "提交状态未确认"
+        else:
+            reason = ""
+            if isinstance(body, dict) and body.get("message"):
+                reason = str(body["message"])
+            elif error:
+                reason = str(error)
+            elif status_code is not None:
+                reason = f"HTTP {status_code}"
+            event.status = "failed"
+            event.error = reason[:1000] or "GitHub 拒绝了自动重试请求"
+        self.db.add(
+            WorkflowActionLog(
+                username="system:image-monitor",
+                action="自动重试失败Job",
+                workflow_path=json.dumps(
+                    {
+                        "repository": f"{wf.repo_owner}/{wf.repo_name}",
+                        "workflow": wf.workflow_name[:200],
+                        "run_id": str(run.github_run_id),
+                        "from_attempt": attempt,
+                        "to_attempt": attempt + 1,
+                        "status": event.status,
+                    },
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                )[:500],
+                command_text=(
+                    f"自动重试镜像构建 · {wf.workflow_name} "
+                    f"(Run #{run.github_run_id}, Attempt {attempt} -> {attempt + 1})"
+                ),
+            )
+        )
+        await self.db.commit()
+        logger.info(
+            "Auto retry requested target=%s run=%s attempt=%s status=%s",
+            target.id,
+            run.github_run_id,
+            attempt,
+            event.status,
+        )
+        return "retrying" if event.status in {"submitted", "uncertain"} else "failed"
+
+    async def _sync_recent_runs(
+        self,
+        wf: ReleaseWorkflow,
+        days_back: int = 2,
+        *,
+        target_id: int | None = None,
+    ) -> int:
         """通过真实 GitHub API 拉取目标 workflow 最近运行并落库。"""
         client = GitHubClient(
             owner=wf.repo_owner,
@@ -2210,6 +2506,11 @@ class ImageBuildMonitorService:
                     )
                 )
             ).scalar_one_or_none()
+            previous_attempt = (
+                max(int(record.run_attempt or 1), 1)
+                if record is not None
+                else None
+            )
             created_at = _parse_gh_dt(run.get("created_at"))
             started_at = _parse_gh_dt(run.get("run_started_at") or run.get("created_at"))
             completed_at = _parse_gh_dt(run.get("updated_at"))
@@ -2239,6 +2540,18 @@ class ImageBuildMonitorService:
             record.wall_duration = wall_duration
             record.num_jobs = record.num_jobs or 0
             record.conclusion_summary = record.conclusion_summary or "{}"
+            if (
+                target_id is not None
+                and previous_attempt is not None
+                and run_attempt > previous_attempt
+            ):
+                await self._record_observed_retry(
+                    target_id,
+                    wf,
+                    github_run_id,
+                    previous_attempt,
+                    run_attempt,
+                )
             synced += 1
         wf.last_sync_at = datetime.now(UTC)
         await self.db.commit()
@@ -2292,6 +2605,23 @@ class ImageBuildMonitorService:
 
         created = 0
         to_notify: list[ImageBuildAlert] = []
+        retry_hold_runs: set[int] = set()
+        if bool(getattr(target, "auto_retry_enabled", False)):
+            for run in runs:
+                status = (run.status or "").lower()
+                created_at = _as_utc(run.created_at_remote)
+                event_time = _as_utc(run.completed_at_remote) or created_at
+                if (
+                    status not in {"failure", "timed_out"}
+                    or event_time is None
+                    or event_time < failure_since
+                ):
+                    continue
+                if not _in_monitor_window(event_time, target):
+                    continue
+                outcome = await self._maybe_auto_retry_failure(target, wf, run, now)
+                if outcome in {"retrying", "waiting"}:
+                    retry_hold_runs.add(int(run.github_run_id))
 
         # ---- failure ----
         if target.notify_on_failure:
@@ -2303,6 +2633,8 @@ class ImageBuildMonitorService:
                     continue
                 if not _in_monitor_window(event_time, target):
                     continue
+                if int(run.github_run_id) in retry_hold_runs:
+                    continue
                 key = f"failure:{wf.id}:{run.github_run_id}"
                 existing = open_by_key.get(key)
                 if existing:
@@ -2311,6 +2643,21 @@ class ImageBuildMonitorService:
                     continue
                 if key in all_keys:
                     continue
+                auto_retry_count = int(
+                    (
+                        await self.db.execute(
+                            select(func.count(ImageBuildMonitorRetryEvent.id)).where(
+                                ImageBuildMonitorRetryEvent.target_id == target.id,
+                                ImageBuildMonitorRetryEvent.github_run_id
+                                == run.github_run_id,
+                                ImageBuildMonitorRetryEvent.trigger_type == "auto",
+                            )
+                        )
+                    ).scalar_one()
+                )
+                failure_message = self._failure_message(wf, run)
+                if auto_retry_count > 0:
+                    failure_message += f" 已自动重试 {auto_retry_count} 次仍失败。"
                 alert = ImageBuildAlert(
                     target_id=target.id,
                     release_workflow_id=wf.id,
@@ -2319,7 +2666,7 @@ class ImageBuildMonitorService:
                     severity="critical",
                     status="open",
                     title=f"Workflow 执行失败：{wf.workflow_name}",
-                    message=self._failure_message(wf, run),
+                    message=failure_message,
                     run_url=_run_url(wf, run),
                     branch=run.branch,
                     event=run.event,
@@ -2330,6 +2677,8 @@ class ImageBuildMonitorService:
                         "status": run.status,
                         "commit_sha": run.commit_sha,
                         "conclusion_summary": run.conclusion_summary,
+                        "run_attempt": int(run.run_attempt or 1),
+                        "auto_retry_count": auto_retry_count,
                     },
                 )
                 self.db.add(alert)
@@ -2466,11 +2815,20 @@ class ImageBuildMonitorService:
                 alert_branch = alert.branch or (
                     failure_run.branch if failure_run is not None else None
                 )
+                failure_attempt = int((alert.details or {}).get("run_attempt") or 1)
                 recovered = any(
                     (run.status or "").lower() in SUCCESS_STATUSES
-                    and _as_utc(run.created_at_remote) is not None
-                    and baseline is not None
-                    and _as_utc(run.created_at_remote) > baseline
+                    and (
+                        (
+                            _as_utc(run.created_at_remote) is not None
+                            and baseline is not None
+                            and _as_utc(run.created_at_remote) > baseline
+                        )
+                        or (
+                            run.github_run_id == alert.github_run_id
+                            and int(run.run_attempt or 1) > failure_attempt
+                        )
+                    )
                     and (not alert_branch or run.branch == alert_branch)
                     for run in runs
                 )
@@ -2654,7 +3012,7 @@ class ImageBuildMonitorService:
             key: sum(1 for alert in alerts if alert.alert_type == key)
             for key in ("failure", "missing", "stuck")
         }
-        html = await self._render_alert_email(
+        html = await self._render_alert_email_compact(
             target, wf, rows_data, type_counts, aggregate, window_label
         )
         return subject, html
@@ -2905,6 +3263,212 @@ style="width:100%;max-width:1400px;border-collapse:collapse;background:#ffffff;b
 </table>
 </td></tr>
 </table>
+</body></html>"""
+
+    async def _render_alert_email_compact(
+        self,
+        target: ImageBuildMonitorTarget,
+        wf: ReleaseWorkflow,
+        rows_data: list[dict[str, Any]],
+        type_counts: dict[str, int],
+        aggregate: dict[str, int],
+        window_label: str,
+    ) -> str:
+        esc = html_lib.escape
+        type_zh = {"failure": "执行失败", "missing": "定时未触发", "stuck": "执行卡住"}
+        type_color = {"failure": "#c92a2a", "missing": "#a61e4d", "stuck": "#d9480f"}
+        type_bg = {"failure": "#fff5f5", "missing": "#fff0f6", "stuck": "#fff4e6"}
+        type_border = {"failure": "#ffc9c9", "missing": "#ffc9d9", "stuck": "#ffd8a8"}
+
+        def metric(label: str, value: Any, color: str, bg: str, border: str) -> str:
+            return (
+                '<td width="25%" valign="top" style="padding:0 5px;">'
+                f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
+                f'style="width:100%;border-collapse:collapse;border:1px solid {border};border-radius:8px;background:{bg};">'
+                f'<tr><td align="center" style="padding:12px 8px;">'
+                f'<div style="font-size:22px;font-weight:700;line-height:1.2;color:{color};">{value}</div>'
+                f'<div style="padding-top:4px;font-size:12px;color:#667085;">{label}</div>'
+                '</td></tr></table></td>'
+            )
+
+        def summary_pills(summary: dict[str, Any]) -> str:
+            def val(key: str) -> int:
+                try:
+                    return int(summary.get(key) or 0)
+                except (TypeError, ValueError):
+                    return 0
+
+            values = (
+                ("总", val("total"), "#475467", "#f2f4f7"),
+                ("成功", val("success"), "#2b8a3e", "#ebfbee"),
+                ("失败", val("failure"), "#c92a2a", "#fff5f5"),
+                ("跳过", val("skipped"), "#667085", "#f8f9fa"),
+                ("其他", val("other"), "#d9480f", "#fff4e6"),
+            )
+            return "".join(
+                f'<span style="display:inline-block;margin:0 6px 4px 0;padding:3px 8px;'
+                f'border-radius:4px;background:{bg};color:{color};font-size:12px;font-weight:600;">'
+                f'{label} {count}</span>'
+                for label, count, color, bg in values
+            )
+
+        alert_cards: list[str] = []
+        for item in rows_data:
+            alert = item["alert"]
+            run = item["run"]
+            summary = item["summary"] or {}
+            failed_jobs = item.get("failed_jobs") or []
+            alert_type = alert.alert_type
+            label = type_zh.get(alert_type, alert_type)
+            color = type_color.get(alert_type, "#475467")
+            bg = type_bg.get(alert_type, "#f8f9fa")
+            border = type_border.get(alert_type, "#dee2e6")
+            started = item.get("started_at")
+            if started:
+                started_text = started.astimezone(
+                    ZoneInfo(target.timezone or "Asia/Shanghai")
+                ).strftime("%Y-%m-%d %H:%M")
+            else:
+                started_text = "-"
+            run_id = run.github_run_id if run is not None else alert.github_run_id
+            branch = alert.branch or (run.branch if run is not None else None) or "-"
+            event = alert.event or (run.event if run is not None else None) or "-"
+
+            if alert_type == "failure" and failed_jobs:
+                job_rows = []
+                for job in failed_jobs[:5]:
+                    steps = " / ".join(
+                        esc(str(step.get("name") or "-"))
+                        for step in (job.get("failed_steps") or [])
+                    )
+                    job_rows.append(
+                        '<tr><td style="padding:5px 0;vertical-align:top;">'
+                        f'<div style="font-size:13px;font-weight:600;color:#344054;">'
+                        f'{esc(str(job.get("name") or "未命名 Job"))}'
+                        f' <span style="font-weight:400;color:#c92a2a;">'
+                        f'{esc(str(job.get("status") or "-"))}</span></div>'
+                        + (
+                            f'<div style="margin-top:2px;font-size:12px;color:#667085;">'
+                            f'失败步骤：{steps}</div>'
+                            if steps
+                            else ""
+                        )
+                        + '</td></tr>'
+                    )
+                if len(failed_jobs) > 5:
+                    job_rows.append(
+                        f'<tr><td style="padding:4px 0;font-size:12px;color:#667085;">'
+                        f'…其余 {len(failed_jobs) - 5} 个失败 Job</td></tr>'
+                    )
+                detail_html = (
+                    '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+                    'border="0" style="width:100%;border-collapse:collapse;">'
+                    + "".join(job_rows)
+                    + '</table>'
+                )
+            else:
+                text = _humanize_alert_text(item.get("error_text") or alert.message or alert.title)
+                detail_html = (
+                    f'<div style="font-size:13px;line-height:1.75;color:#475467;">'
+                    f'{esc(text).replace(chr(10), "<br>")}</div>'
+                )
+
+            retry_count = int((alert.details or {}).get("auto_retry_count") or 0)
+            retry_html = (
+                f'<div style="margin-top:8px;padding:6px 10px;border-radius:4px;'
+                f'background:#fff9db;color:#8a6d00;font-size:12px;">'
+                f'已自动重试 {retry_count} 次仍失败</div>'
+                if alert_type == "failure" and retry_count > 0
+                else ""
+            )
+            run_url = esc(alert.run_url or "")
+            link_html = (
+                f'<div style="margin-top:12px;"><a href="{run_url}" target="_blank" '
+                'style="display:inline-block;padding:8px 14px;background:#1677ff;color:#ffffff;'
+                'text-decoration:none;font-size:13px;font-weight:600;border-radius:4px;">'
+                '查看 GitHub Run</a></div>'
+                if run_url
+                else ""
+            )
+            summary_html = (
+                f'<div style="margin-top:10px;">{summary_pills(summary)}</div>'
+                if summary
+                else ""
+            )
+            alert_cards.append(
+                '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+                'border="0" style="width:100%;border-collapse:collapse;margin:0 0 14px;">'
+                f'<tr><td style="padding:16px 18px;border:1px solid #e4e7ec;border-left:4px solid {color};'
+                'border-radius:8px;background:#ffffff;">'
+                '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">'
+                '<tr><td valign="middle">'
+                f'<span style="display:inline-block;padding:3px 8px;border-radius:4px;'
+                f'border:1px solid {border};background:{bg};color:{color};font-size:12px;font-weight:600;">'
+                f'{label}</span>'
+                f'<span style="margin-left:10px;font-size:16px;font-weight:700;color:#1f2937;">'
+                f'{esc(started_text)}</span></td>'
+                f'<td align="right" valign="middle" style="font-size:12px;color:#98a2b3;">'
+                f'run #{run_id or "-"}</td></tr></table>'
+                f'<div style="margin-top:8px;font-size:13px;color:#667085;">'
+                f'分支：<strong style="color:#344054;">{esc(branch)}</strong>'
+                f' &nbsp;·&nbsp; Event：<strong style="color:#344054;">{esc(event)}</strong></div>'
+                f'{retry_html}'
+                f'<div style="margin-top:12px;padding:12px 14px;border-radius:6px;'
+                f'background:#f8fafc;border:1px solid #eef1f5;">{detail_html}</div>'
+                f'{summary_html}{link_html}'
+                '</td></tr></table>'
+            )
+
+        total = sum(type_counts.values())
+        metrics_html = (
+            '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
+            'style="width:100%;border-collapse:collapse;margin:0 -5px;"><tr>'
+            + metric("异常总数", total, "#c92a2a", "#fff5f5", "#ffd6d6")
+            + metric("执行失败", type_counts["failure"], "#c92a2a", "#fff5f5", "#ffd6d6")
+            + metric("定时未触发", type_counts["missing"], "#a61e4d", "#fff0f6", "#ffd6ec")
+            + metric("执行卡住", type_counts["stuck"], "#d9480f", "#fff4e6", "#ffd8a8")
+            + '</tr></table>'
+        )
+        aggregate_html = (
+            '<div style="margin-top:16px;padding:12px 14px;border-radius:8px;background:#f8fafc;'
+            'border:1px solid #eef1f5;">'
+            '<div style="margin-bottom:6px;font-size:12px;font-weight:700;color:#667085;">失败运行 Job 合计</div>'
+            f'<div>{summary_pills(aggregate)}</div></div>'
+            if any(int(aggregate.get(key) or 0) for key in aggregate)
+            else ""
+        )
+        return f"""<!DOCTYPE html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="x-apple-disable-message-reformatting"></head>
+<body style="margin:0;padding:0;background:#f2f4f7;color:#344054;
+font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,'PingFang SC','Microsoft YaHei',sans-serif;
+-webkit-text-size-adjust:100%;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#f2f4f7">
+<tr><td align="center" style="padding:24px 12px;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"
+style="width:100%;max-width:760px;border-collapse:collapse;background:#ffffff;border:1px solid #e4e7ec;border-radius:10px;">
+  <tr><td style="padding:24px 24px 12px;">
+    <div style="font-size:12px;font-weight:600;color:#98a2b3;letter-spacing:.4px;">vLLM Ascend · 定时 Workflow 监控</div>
+    <div style="margin-top:8px;font-size:22px;font-weight:700;color:#1f2937;">Workflow 异常告警</div>
+    <div style="margin-top:6px;font-size:14px;color:#667085;">{esc(wf.repo_owner)} / {esc(wf.repo_name)} · {esc(wf.workflow_name)}</div>
+  </td></tr>
+  <tr><td style="padding:0 24px;">{metrics_html}</td></tr>
+  <tr><td style="padding:16px 24px 0;font-size:12px;color:#667085;line-height:1.9;">
+    <strong style="color:#344054;">统计区间</strong> {esc(window_label)}
+  </td></tr>
+  {f'<tr><td style="padding:0 24px;">{aggregate_html}</td></tr>' if aggregate_html else ''}
+  <tr><td style="padding:20px 24px 0;">
+    <div style="margin-bottom:12px;font-size:15px;font-weight:700;color:#1f2937;">异常明细</div>
+    {''.join(alert_cards)}
+  </td></tr>
+  <tr><td style="padding:8px 24px 24px;">
+    <div style="border-top:1px solid #eef1f5;padding-top:12px;color:#98a2b3;font-size:12px;line-height:1.8;">
+      按启动时间倒序排列；同一次运行汇总为一行，可在 GitHub Run 中查看完整日志。<br>
+      vLLM Ascend Dashboard 定时 Workflow 监控自动发送
+    </div>
+  </td></tr>
+</table>
+</td></tr></table>
 </body></html>"""
 
     async def _send_alerts_email(
