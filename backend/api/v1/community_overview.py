@@ -14,9 +14,20 @@ from api.v1.system_config import heartbeat_is_live
 from contracts.schemas import ModelLatestResult, WorkflowLatestResult
 from infrastructure.persistence.models import CIResult, ModelReport, SchedulerHeartbeat
 from infrastructure.storage.daily_data_file_store import DailyDataFileStore
+from pr_pipeline.overview_service import recent_pr_counts
 from reporting.daily_report import _today_shanghai
 
 router = APIRouter(prefix="/overview")
+
+
+class OverviewPullRequests(BaseModel):
+    open_count: NonNegativeInt
+    total: NonNegativeInt
+
+
+@router.get("/pull-requests", response_model=OverviewPullRequests)
+async def overview_pull_requests(db: DbSession, _: CurrentUser):
+    return await recent_pr_counts(db, _PUBLIC_REPO)
 
 
 @router.get("/workflows", response_model=list[WorkflowLatestResult])

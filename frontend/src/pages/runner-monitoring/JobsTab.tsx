@@ -3,14 +3,13 @@ import { Alert, Button, Empty, Input, Select, Space, Statistic, Table, Tag, Tool
 import type { ColumnsType } from 'antd/es/table'
 import { ReloadOutlined } from '@ant-design/icons'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { Link } from 'react-router-dom'
 import { LoadingState, RefreshProgress } from '../../components/LoadingFeedback'
 import {
   listRunnerJobFeed,
   type RunnerJob,
   type RunnerJobFilters,
 } from '../../services/runnerMonitoring'
-import { formatDuration, formatTime, JobStatusTag, RunnerLink, TimeText } from './shared'
+import { formatDuration, formatTime, JobDetailLink, JobStatusTag, RunnerLink, TimeText } from './shared'
 
 const { Text } = Typography
 
@@ -167,7 +166,7 @@ export default function JobsTab({
       fixed: 'right',
       render: (_, record) => (
         <Space size={8}>
-          {record.detail_url && <Link to={record.detail_url}>看板详情</Link>}
+          {record.detail_url && <JobDetailLink to={record.detail_url}>看板详情</JobDetailLink>}
           {record.job_url && <a href={record.job_url} target="_blank" rel="noreferrer">GitHub</a>}
         </Space>
       ),

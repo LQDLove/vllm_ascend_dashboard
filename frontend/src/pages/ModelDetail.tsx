@@ -36,12 +36,14 @@ import type { ModelReport } from '../types/models'
 import { ReportDetailModal } from '../components/ReportDetailModal'
 import { StartupCommandDisplay } from '../components/StartupCommandDisplay'
 import { ModelTrendChart } from '../components/charts/ModelTrendChart'
+import { usePermissions } from '../hooks/usePermissions'
 import { ModelCompareModal } from '../components/ModelCompareModal'
 import type { ModelComparisonResponse } from '../types/models'
 
 const { Title, Text } = Typography
 
 function ModelDetail() {
+  const canReadCommands = usePermissions()('model.commands')
   const { id } = useParams<{ id: string }>()
   const navigate = useNavigate()
   const modelId = id && !isNaN(parseInt(id, 10)) ? parseInt(id, 10) : 0
@@ -78,7 +80,7 @@ function ModelDetail() {
   const { data: startupCommands = {} } = useQuery({
     queryKey: ['startup-commands', modelId],
     queryFn: () => getStartupCommands(modelId),
-    enabled: !!modelId,
+    enabled: !!modelId && canReadCommands,
   })
 
   // 查看报告详情
@@ -260,11 +262,13 @@ function ModelDetail() {
             </Card>
 
             {/* 启动命令 */}
-            <StartupCommandDisplay
-              modelId={modelId}
-              commands={startupCommands}
-              editable={false}
-            />
+            {canReadCommands && (
+              <StartupCommandDisplay
+                modelId={modelId}
+                commands={startupCommands}
+                editable={false}
+              />
+            )}
           </Space>
         </Col>
 

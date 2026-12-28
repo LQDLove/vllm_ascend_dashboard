@@ -307,6 +307,7 @@ export function CIReportKpiRow({
 }
 
 export function CIReportTrendCard({
+  canViewWorkflows = false,
   trendMode,
   setTrendMode,
   nonCiDrill,
@@ -320,6 +321,7 @@ export function CIReportTrendCard({
   durationToolbarExtra,
   durationToolbarRightExtra,
 }: {
+  canViewWorkflows?: boolean
   trendMode: TrendMode
   setTrendMode: (mode: TrendMode) => void
   nonCiDrill: boolean
@@ -351,7 +353,7 @@ export function CIReportTrendCard({
               }
             }}
             options={[
-              { label: 'Workflow 运行情况', value: 'duration' },
+              ...(canViewWorkflows ? [{ label: 'Workflow 运行情况', value: 'duration' }] : []),
               { label: '失败与 CI 归因', value: 'failures' },
               { label: '通过率走势', value: 'pass_rate' },
             ]}
@@ -359,7 +361,7 @@ export function CIReportTrendCard({
         </div>
       </header>
       <div className="ws-section-body" style={{ display: 'flex', flexDirection: 'column' }}>
-      {trendMode === 'duration' ? (
+      {canViewWorkflows && trendMode === 'duration' ? (
         <CIBuildDurationChart
           runs={durationRuns}
           loading={durationLoading}

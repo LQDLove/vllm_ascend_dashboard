@@ -22,6 +22,7 @@ def test_explicit_migration_contains_all_compatibility_columns():
         "pull_requests",
         "test_cases",
         "daily_failure_records",
+        "release_ai_evaluations",
     }
     assert "lifetime_runs" in TABLE_COLUMN_MIGRATIONS["test_cases"]
     assert "author_avatar_base64" in TABLE_COLUMN_MIGRATIONS["pull_requests"]
@@ -30,6 +31,8 @@ def test_explicit_migration_contains_all_compatibility_columns():
     # daily_failure_records: source_branch 缺失会导致 _populate_daily_failure_records
     # 写入报 1054 被静默吞掉，失败跟踪数据停滞。
     assert "source_branch" in TABLE_COLUMN_MIGRATIONS["daily_failure_records"]
+    assert "branch" in TABLE_COLUMN_MIGRATIONS["release_ai_evaluations"]
+    assert INDEX_MIGRATIONS["release_ai_evaluations"]["ix_release_ai_evaluations_branch"] == "branch"
     assert INDEX_MIGRATIONS["ci_jobs"]["ix_ci_jobs_processing_status"] == "processing_status"
     # 唯一索引替换：daily_failure_records 加入 source_branch 后需重建唯一索引。
     assert any(r["table"] == "daily_failure_records" for r in INDEX_REPLACEMENTS)

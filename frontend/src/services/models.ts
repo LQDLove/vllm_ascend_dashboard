@@ -23,6 +23,12 @@ export const getModels = async (params?: ModelListParams): Promise<ModelConfig[]
   return response.data
 }
 
+// 配置页不依赖模型验证页的报告读取权限。
+export const getBoardModels = async (params?: ModelListParams): Promise<ModelConfig[]> => {
+  const response = await api.get<ModelConfig[]>('/models/board/configs', { params })
+  return response.data
+}
+
 /**
  * 获取模型详情
  */

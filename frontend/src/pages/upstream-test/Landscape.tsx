@@ -16,6 +16,7 @@ import {
 } from 'antd'
 import { ArrowLeftOutlined, ExperimentOutlined, ReloadOutlined } from '@ant-design/icons'
 import { useNavigate } from 'react-router-dom'
+import { usePermissions } from '../../hooks/usePermissions'
 import {
   Bar,
   BarChart,
@@ -366,6 +367,7 @@ function LocalTestsCard({
  * 数据按版本缓存：版本切换后计算一次，之后同步/刷新都复用同一份结果。
  */
 export default function UpstreamLandscape() {
+  const canReview = usePermissions()('upstream.review')
   const navigate = useNavigate()
   const ct = useChartTheme()
   const axisProps = rechartsAxisProps(ct)
@@ -533,14 +535,16 @@ export default function UpstreamLandscape() {
             >
               刷新
             </Button>
-            <Button
-              type="primary"
-              size="small"
-              icon={<ExperimentOutlined />}
-              onClick={() => navigate('/upstream-test/feature-review')}
-            >
-              特性覆盖视察
-            </Button>
+            {canReview && (
+              <Button
+                type="primary"
+                size="small"
+                icon={<ExperimentOutlined />}
+                onClick={() => navigate('/upstream-test/feature-review')}
+              >
+                特性覆盖视察
+              </Button>
+            )}
           </div>
         </div>
         {landscape.truncated && (

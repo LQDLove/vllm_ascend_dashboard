@@ -185,9 +185,9 @@ function DailyReportConfigPage() {
           {renderSummaryCard('PR', gh.pr_count as number || 0)}
           {renderSummaryCard('Issue', gh.issue_count as number || 0)}
           {renderSummaryCard('Commit', gh.commit_count as number || 0)}
-          {renderSummaryCard('AI 概要', (gh.ai_summary_snippet || report.ai_report_content) ? '有' : '无', (gh.ai_summary_snippet || report.ai_report_content) ? 'success' : '')}
+          {can('digest.preview') && renderSummaryCard('AI 概要', (gh.ai_summary_snippet || report.ai_report_content) ? '有' : '无', (gh.ai_summary_snippet || report.ai_report_content) ? 'success' : '')}
         </div>
-        {report.ai_report_content && (
+        {can('digest.preview') && report.ai_report_content && (
           <div className="report-markdown-section">
             <div className="report-markdown-header">
               📊 LLM 运行报告
@@ -308,8 +308,8 @@ function DailyReportConfigPage() {
           <span className="report-overview-icon"><MailOutlined /></span>
           <div>
             <small>收件范围</small>
-            <strong>{config ? `${config.report_recipients?.split(',').filter(address => address.trim()).length ?? 0} 人` : '—'}</strong>
-            {config && <em>{config.report_cc_recipients ? '包含抄送人' : '无抄送'}</em>}
+            <strong>{config ? `${config.recipient_count ?? config.report_recipients?.split(',').filter(address => address.trim()).length ?? 0} 人` : '—'}</strong>
+            {config && <em>{(config.cc_count ?? config.report_cc_recipients) ? '包含抄送人' : '无抄送'}</em>}
           </div>
         </div>
         <div className="report-overview-item">

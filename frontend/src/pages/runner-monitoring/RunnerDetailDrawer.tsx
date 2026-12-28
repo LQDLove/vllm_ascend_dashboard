@@ -1,11 +1,11 @@
 import { Alert, Descriptions, Drawer, Empty, Space, Table, Tag, Typography } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { useQuery } from '@tanstack/react-query'
-import { Link } from 'react-router-dom'
 import { LoadingState } from '../../components/LoadingFeedback'
 import { listRunnerJobs, type RunnerInstance, type RunnerJob } from '../../services/runnerMonitoring'
 import {
   ClusterLink,
+  JobDetailLink,
   formatDuration,
   formatTime,
   RunnerStatusTag,
@@ -54,7 +54,7 @@ const jobColumns: ColumnsType<RunnerJob> = [
     width: 120,
     render: (_, record) => (
       <Space size={8}>
-        {record.detail_url && <Link to={record.detail_url}>看板详情</Link>}
+        {record.detail_url && <JobDetailLink to={record.detail_url}>看板详情</JobDetailLink>}
         {record.job_url && <a href={record.job_url} target="_blank" rel="noreferrer">GitHub</a>}
       </Space>
     ),
@@ -151,7 +151,7 @@ export default function RunnerDetailDrawer({
                   <Space wrap>
                     {job.job_url && <a href={job.job_url} target="_blank" rel="noreferrer">GitHub Job</a>}
                     {job.run_url && <a href={job.run_url} target="_blank" rel="noreferrer">GitHub Run</a>}
-                    {job.job_id && <Link to={`/ci/jobs/${job.job_id}`}>看板 Job 详情</Link>}
+                    {job.job_id && <JobDetailLink to={`/ci/jobs/${job.job_id}`}>看板 Job 详情</JobDetailLink>}
                   </Space>
                 </Space>
               ) : (

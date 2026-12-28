@@ -3,6 +3,7 @@ import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-quer
 import { Tabs, Table, Statistic, Row, Col, Tag, Empty, Typography, Select, message, Button, Input, Space, Alert, Modal, Breadcrumb, Tooltip, Popover } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { LoadingState, RefreshProgress } from '../components/LoadingFeedback'
+import { usePermissions } from '../hooks/usePermissions'
 import { CodeOutlined, DownloadOutlined, SyncOutlined, ArrowRightOutlined, ThunderboltOutlined, FileTextOutlined, FunctionOutlined, BarsOutlined, GithubOutlined, LinkOutlined } from '@ant-design/icons'
 import {
   RadarChart, Radar, PolarGrid, PolarAngleAxis, PolarRadiusAxis,
@@ -980,6 +981,9 @@ function DrillModal({
 }
 
 function CodeMetricsBoard() {
+  const can = usePermissions()
+  const canDetail = can('code.detail')
+  const canSync = can('code.sync')
   const ct = useChartTheme()
   const axisProps = useMemo(() => rechartsAxisProps(ct), [ct])
   const gridProps = useMemo(() => rechartsGridProps(ct), [ct])
@@ -995,7 +999,7 @@ function CodeMetricsBoard() {
   const [syncing, setSyncing] = useState(false)
   const [triggering, setTriggering] = useState(false)
 
-  const [detailModal, setDetailModal] = useState<{ visible: boolean; title: string; content: ReactNode }>({ visible: false, title: '', content: null })
+  const [detailModal, setDetailModal] = useState<{ visible: boolean; title: string; content: ReactNode; requiresDetail?: boolean }>({ visible: false, title: '', content: null })
   const [drillState, setDrillState] = useState<DrillState>(initialDrill)
   const [expandedFile, setExpandedFile] = useState<string | null>(null)
   const [fileFunctions, setFileFunctions] = useState<Awaited<ReturnType<typeof getFileComplexity>>['items']>([])
@@ -1215,6 +1219,21 @@ function CodeMetricsBoard() {
     [compareResult?.a?.tag, compareResult?.b?.tag],
   )
 
+  const renderDrillMetric = (title: string, value: number, hint: string, drillTitle: string, view: DrillView) => {
+    const metric = <Statistic title={title} value={value} />
+    if (!canDetail) return <div className="ws-kpi-item">{metric}</div>
+    return (
+      <button
+        type="button"
+        className="ws-kpi-item ws-kpi-item--interactive"
+        onClick={() => openDrill(drillTitle, view)}
+      >
+        {metric}
+        <Text type="secondary" style={{ fontSize: 12 }}>{hint}</Text>
+      </button>
+    )
+  }
+
   const renderOverviewTab = () => (
     <div style={{ position: 'relative' }} aria-busy={overviewQuery.isFetching || undefined}>
       {overviewQuery.isFetching && Boolean(overview) && <RefreshProgress label="正在刷新代码度量总览" />}
@@ -1249,30 +1268,9 @@ function CodeMetricsBoard() {
                 }}
               />
             </div>
-            <button
-              type="button"
-              className="ws-kpi-item ws-kpi-item--interactive"
-              onClick={() => openDrill('代码行数分布', { kind: 'loc-breakdown' })}
-            >
-              <Statistic title="代码行数" value={overview.metrics?.total_loc || 0} />
-              <Text type="secondary" style={{ fontSize: 12 }}>点击查看语言/模块分布</Text>
-            </button>
-            <button
-              type="button"
-              className="ws-kpi-item ws-kpi-item--interactive"
-              onClick={() => openDrill('函数总数明细', { kind: 'functions' })}
-            >
-              <Statistic title="函数总数" value={overview.metrics?.total_functions || 0} />
-              <Text type="secondary" style={{ fontSize: 12 }}>点击查看函数列表</Text>
-            </button>
-            <button
-              type="button"
-              className="ws-kpi-item ws-kpi-item--interactive"
-              onClick={() => openDrill('文件总数明细', { kind: 'files' })}
-            >
-              <Statistic title="文件总数" value={overview.metrics?.total_files || 0} />
-              <Text type="secondary" style={{ fontSize: 12 }}>点击查看文件列表</Text>
-            </button>
+            {renderDrillMetric('代码行数', overview.metrics?.total_loc || 0, '点击查看语言/模块分布', '代码行数分布', { kind: 'loc-breakdown' })}
+            {renderDrillMetric('函数总数', overview.metrics?.total_functions || 0, '点击查看函数列表', '函数总数明细', { kind: 'functions' })}
+            {renderDrillMetric('文件总数', overview.metrics?.total_files || 0, '点击查看文件列表', '文件总数明细', { kind: 'files' })}
             <button
               type="button"
               className="ws-kpi-item ws-kpi-item--interactive"
@@ -1371,7 +1369,7 @@ function CodeMetricsBoard() {
                 <div className="ws-section-header__copy">
                   <div className="ws-section-title">语言分布</div>
                 </div>
-                {languagePieData.length > 0 && (
+                {canDetail && languagePieData.length > 0 && (
                   <div className="ws-section-actions">
                     <Text type="secondary" style={{ fontSize: 12 }}>点击扇区下钻</Text>
                   </div>
@@ -1391,9 +1389,9 @@ function CodeMetricsBoard() {
                           innerRadius={48}
                           outerRadius={82}
                           paddingAngle={1}
-                          onClick={(e) => {
+                          onClick={canDetail ? (e) => {
                             if (e && e.name) openDrill(`语言下钻: ${e.name}`, { kind: 'drilldown', language: e.name })
-                          }}
+                          } : undefined}
                         >
                           {languagePieData.map((_, i) => <Cell key={i} fill={ct.series[i % ct.series.length]} />)}
                         </Pie>
@@ -1417,7 +1415,7 @@ function CodeMetricsBoard() {
                 <div className="ws-section-header__copy">
                   <div className="ws-section-title">模块分布</div>
                 </div>
-                {modulePieData.length > 0 && (
+                {canDetail && modulePieData.length > 0 && (
                   <div className="ws-section-actions">
                     <Text type="secondary" style={{ fontSize: 12 }}>点击扇区下钻</Text>
                   </div>
@@ -1437,9 +1435,9 @@ function CodeMetricsBoard() {
                           innerRadius={48}
                           outerRadius={82}
                           paddingAngle={1}
-                          onClick={(e) => {
+                          onClick={canDetail ? (e) => {
                             if (e && e.name) openDrill(`模块下钻: ${e.name}`, { kind: 'drilldown', module: e.name })
-                          }}
+                          } : undefined}
                         >
                           {modulePieData.map((_, i) => <Cell key={i} fill={ct.series[i % ct.series.length]} />)}
                         </Pie>
@@ -1572,7 +1570,7 @@ function CodeMetricsBoard() {
               rowKey={(r) => `${r.file_path}:${r.function_name}`}
               size="small"
               scroll={{ x: 880 }}
-              expandable={{
+              expandable={canDetail ? {
                 expandedRowKeys: expandedFile ? [expandedFile] : [],
                 onExpand: async (expanded: boolean, record: ComplexityItem) => {
                   if (expanded) {
@@ -1597,7 +1595,7 @@ function CodeMetricsBoard() {
                     />
                   </div>
                 ),
-              }}
+              } : undefined}
               columns={COMPLEXITY_COLUMNS}
               pagination={{ pageSize: 20 }}
             />
@@ -1642,10 +1640,10 @@ function CodeMetricsBoard() {
       {heatmapQuery.isFetching && !heatmapQuery.isLoading && <RefreshProgress label="正在刷新热力图数据" />}
       <div className="ws-command-bar ws-command-bar--subtle" role="toolbar" aria-label="热力图操作栏">
         <div className="ws-command-bar__start">
-          <Text type="secondary">按近期 PR 变更频次统计热点文件，点击行可查看详情</Text>
+          <Text type="secondary">按近期 PR 变更频次统计热点文件{canDetail && '，点击行可查看详情'}</Text>
         </div>
         <div className="ws-command-bar__end">
-          <Button icon={<SyncOutlined />} loading={syncing} onClick={async () => {
+          {canSync && <Button icon={<SyncOutlined />} loading={syncing} onClick={async () => {
             setSyncing(true)
             try {
               const r = await syncHeatmap(30)
@@ -1653,7 +1651,7 @@ function CodeMetricsBoard() {
               await queryClient.invalidateQueries({ queryKey: ['code-metrics-heatmap'] })
             } catch { message.error('同步失败') }
             finally { setSyncing(false) }
-          }}>从 PR 数据同步热力图</Button>
+          }}>从 PR 数据同步热力图</Button>}
         </div>
       </div>
       <section className="ws-section-card ws-section-card--flush">
@@ -1672,13 +1670,14 @@ function CodeMetricsBoard() {
                 size="small"
                 scroll={{ x: 720 }}
                 columns={HEATMAP_COLUMNS}
-                onRow={(record: HeatmapItem) => ({
+                onRow={canDetail ? (record: HeatmapItem) => ({
                   style: { cursor: 'pointer' },
                   onClick: async () => {
                     try {
                       const detail = await getFileHeatmapDetail(record.file_path)
                       setDetailModal({
                         visible: true,
+                        requiresDetail: true,
                         title: `文件变更详情: ${record.file_path}`,
                         content: (
                           <div className="ws-kpi-band ws-kpi-band--cols-3">
@@ -1690,7 +1689,7 @@ function CodeMetricsBoard() {
                       })
                     } catch { message.error('加载详情失败') }
                   },
-                })}
+                }) : undefined}
                 pagination={{ pageSize: 20 }}
               />
             </div>
@@ -1928,7 +1927,7 @@ function CodeMetricsBoard() {
           <Text type="secondary">vllm-ascend 仓库代码质量量化度量 — 圈复杂度 / 重复率 / 技术债务</Text>
         </div>
         <div className="cm-page-header-actions">
-          <Button icon={<ThunderboltOutlined />} loading={triggering} onClick={async () => {
+          {canSync && <Button icon={<ThunderboltOutlined />} loading={triggering} onClick={async () => {
             setTriggering(true)
             try {
               const r = await triggerCollection('main')
@@ -1936,8 +1935,8 @@ function CodeMetricsBoard() {
               else message.warning(r.message || '触发失败')
             } catch { message.error('触发失败') }
             finally { setTriggering(false) }
-          }}>手动采集</Button>
-          <Button icon={<DownloadOutlined />} onClick={async () => {
+          }}>手动采集</Button>}
+          {can('code.export') && <Button icon={<DownloadOutlined />} onClick={async () => {
             try {
               const blob = await exportMetrics('csv', period)
               const url = URL.createObjectURL(blob)
@@ -1948,7 +1947,7 @@ function CodeMetricsBoard() {
               URL.revokeObjectURL(url)
               message.success('导出成功')
             } catch { message.error('导出失败') }
-          }}>导出 CSV</Button>
+          }}>导出 CSV</Button>}
         </div>
       </div>
       {alerts.length > 0 && (
@@ -1969,21 +1968,25 @@ function CodeMetricsBoard() {
         />
       )}
       <Tabs className="workspace-tabs" activeKey={activeTab} onChange={setActiveTab} items={tabItems} />
-      <Modal
-        open={detailModal.visible}
-        title={detailModal.title}
-        onCancel={() => setDetailModal({ ...detailModal, visible: false })}
-        footer={null}
-        width={800}
-      >
-        {detailModal.content}
-      </Modal>
-      <DrillModal
-        state={drillState}
-        onClose={() => setDrillState((s) => ({ ...s, open: false }))}
-        languageLoc={overview?.language_loc || {}}
-        moduleLoc={overview?.module_loc || {}}
-      />
+      {(!detailModal.requiresDetail || canDetail) && (
+        <Modal
+          open={detailModal.visible}
+          title={detailModal.title}
+          onCancel={() => setDetailModal({ ...detailModal, visible: false })}
+          footer={null}
+          width={800}
+        >
+          {detailModal.content}
+        </Modal>
+      )}
+      {canDetail && (
+        <DrillModal
+          state={drillState}
+          onClose={() => setDrillState((s) => ({ ...s, open: false }))}
+          languageLoc={overview?.language_loc || {}}
+          moduleLoc={overview?.module_loc || {}}
+        />
+      )}
     </div>
   )
 }

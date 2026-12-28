@@ -883,7 +883,7 @@ class ModelConfigBase(BaseModel):
 
 class ModelConfigCreate(ModelConfigBase):
     """创建模型配置 Schema"""
-    pass
+    startup_commands: dict[str, dict[str, dict[str, str]]] | None = None
 
 
 class ModelConfigUpdate(BaseModel):

@@ -9,6 +9,8 @@ export interface DailyReportConfig {
   report_from_email: string
   report_recipients: string
   report_cc_recipients: string
+  recipient_count?: number | null
+  cc_count?: number | null
   report_subject_template: string
   report_enabled: boolean
   report_schedule_hour: number

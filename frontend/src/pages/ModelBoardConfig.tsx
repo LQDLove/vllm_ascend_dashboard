@@ -36,10 +36,10 @@ import {
   ImportOutlined,
   LinkOutlined,
 } from '@ant-design/icons'
-import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import type { ColumnsType } from 'antd/es/table'
 import {
-  getModels,
+  getBoardModels,
   deleteModel,
   createModel,
   updateModel,
@@ -56,6 +56,7 @@ import { formatTimezone } from '../utils/timezone'
 import { ReportEditModal } from '../components/ReportEditModal'
 import { ReportDetailModal } from '../components/ReportDetailModal'
 import { StartupCommandDisplay } from '../components/StartupCommandDisplay'
+import { usePermissions } from '../hooks/usePermissions'
 import './ModelBoardConfig.css'
 
 const { Title, Text } = Typography
@@ -1099,12 +1100,22 @@ function configToCommand(config: Record<string, unknown>): string {
 }
 
 function ModelBoardConfig() {
+  const can = usePermissions()
+  const canEdit = can('model.edit')
+  const canDelete = can('model.delete')
+  const canReadCommands = can('model.commands')
+  const canReadReports = can('model.read')
+  const canEditReports = can('model.report_edit')
+  const canSync = can('model.sync')
   const queryClient = useQueryClient()
   const [activeTab, setActiveTab] = useState('models')
 
   // 模型管理状态
   const [isModelModalVisible, setIsModelModalVisible] = useState(false)
   const [editingModel, setEditingModel] = useState<ModelConfig | null>(null)
+  // Never replace an existing command set from a form that could not read it.
+  const canEditCommands = canEdit && can('model.commands_edit') &&
+    (!editingModel || (canReadCommands && 'startup_commands' in editingModel))
   const [modelForm] = Form.useForm()
   const [searchText, setSearchText] = useState('')
   const [debouncedSearchText, setDebouncedSearchText] = useState('')
@@ -1134,9 +1145,9 @@ function ModelBoardConfig() {
 
   // 获取模型列表
   const { data: models = [], isLoading: modelsLoading } = useQuery({
-    queryKey: ['admin-models', { search: debouncedSearchText }],
-    queryFn: () => getModels({ search: debouncedSearchText || undefined }),
-    placeholderData: keepPreviousData,
+    queryKey: ['admin-models', 'board', canReadCommands, { search: debouncedSearchText }],
+    queryFn: () => getBoardModels({ search: debouncedSearchText || undefined }),
+    placeholderData: (previous, query) => query?.queryKey[2] === canReadCommands ? previous : undefined,
   })
 
   // 当模型列表变化时，更新已有系列选项
@@ -1193,8 +1204,11 @@ function ModelBoardConfig() {
     if (Array.isArray(data.series) && data.series.length > 0) {
       data.series = data.series[0]
     }
-    // 直接从表单获取 startup_commands，确保是最新值
-    data.startup_commands = modelForm.getFieldValue('startup_commands')
+    if (canEditCommands) {
+      data.startup_commands = modelForm.getFieldValue('startup_commands')
+    } else {
+      delete data.startup_commands
+    }
 
     if (editingModel) {
       updateModelMutation.mutate({ id: editingModel.id, data })
@@ -1207,13 +1221,12 @@ function ModelBoardConfig() {
   const openModelModal = (model?: ModelConfig) => {
     if (model) {
       setEditingModel(model)
-      const startupCommands = model.startup_commands || {}
       modelForm.setFieldsValue({
         model_name: model.model_name,
         series: model.series ? [model.series] : undefined,
         status: model.status,
         official_doc_url: model.official_doc_url,
-        startup_commands: startupCommands,
+        startup_commands: canReadCommands ? model.startup_commands || {} : undefined,
       })
       setEditorKey(k => k + 1)  // 强制刷新组件
     } else {
@@ -1243,7 +1256,7 @@ function ModelBoardConfig() {
   const { data: reports = [], isLoading: reportsLoading, refetch: refetchReports } = useQuery({
     queryKey: ['admin-model-reports', reportListModelId],
     queryFn: () => reportListModelId ? getModelReports(reportListModelId) : Promise.resolve([]),
-    enabled: !!reportListModelId,
+    enabled: canReadReports && !!reportListModelId,
   })
   
   // 计算所有唯一的 features
@@ -1411,9 +1424,10 @@ function ModelBoardConfig() {
       key: 'action',
       width: 180,
       fixed: 'right',
+      hidden: !canEdit && !canDelete,
       render: (_: unknown, record: ModelConfig) => (
         <Space>
-          <Button
+          {canEdit && <Button
             type="link"
             size="small"
             icon={<EditOutlined />}
@@ -1423,8 +1437,8 @@ function ModelBoardConfig() {
             }}
           >
             编辑
-          </Button>
-          <Popconfirm
+          </Button>}
+          {canDelete && <Popconfirm
             title="确定要删除此模型吗？"
             onConfirm={(e) => {
               e?.stopPropagation()
@@ -1442,7 +1456,7 @@ function ModelBoardConfig() {
             >
               删除
             </Button>
-          </Popconfirm>
+          </Popconfirm>}
         </Space>
       ),
     },
@@ -1462,7 +1476,7 @@ function ModelBoardConfig() {
 
       {/* 配置选项卡 */}
       <Tabs
-        activeKey={activeTab}
+        activeKey={canReadReports ? activeTab : 'models'}
         onChange={setActiveTab}
         className="stripe-page-tabs"
         items={[
@@ -1488,13 +1502,13 @@ function ModelBoardConfig() {
                     />
                   </div>
                   <div className="mbc-toolbar-right">
-                    <Button
+                    {canEdit && <Button
                       type="primary"
                       icon={<PlusOutlined />}
                       onClick={() => openModelModal()}
                     >
                       创建模型
-                    </Button>
+                    </Button>}
                   </div>
                 </div>
 
@@ -1552,15 +1566,15 @@ function ModelBoardConfig() {
                     />
                   </div>
                   <div className="mbc-toolbar-right">
-                    <Button
+                    {canSync && <Button
                       icon={<SyncOutlined />}
                       onClick={() => selectedModelId && reportSyncMutation.mutate(selectedModelId)}
                       loading={reportSyncMutation.isPending}
                       disabled={!selectedModelId}
                     >
                       同步报告
-                    </Button>
-                    <Button
+                    </Button>}
+                    {canEditReports && <Button
                       type="primary"
                       icon={<UploadOutlined />}
                       onClick={() => setIsUploadModalVisible(true)}
@@ -1568,7 +1582,7 @@ function ModelBoardConfig() {
                       loading={uploading}
                     >
                       上传报告
-                    </Button>
+                    </Button>}
                   </div>
                 </div>
 
@@ -1684,9 +1698,10 @@ function ModelBoardConfig() {
                           key: 'action',
                           width: 150,
                           fixed: 'right',
+                          hidden: !canEditReports && !canDelete,
                           render: (_: unknown, record: ModelReport) => (
                             <Space>
-                              <Button
+                              {canEditReports && <Button
                                 type="link"
                                 size="small"
                                 icon={<EditOutlined />}
@@ -1697,8 +1712,8 @@ function ModelBoardConfig() {
                                 }}
                               >
                                 编辑
-                              </Button>
-                              <Button
+                              </Button>}
+                              {canDelete && <Button
                                 type="link"
                                 size="small"
                                 danger
@@ -1726,7 +1741,7 @@ function ModelBoardConfig() {
                                 disabled={deleteReportMutation.isPending}
                               >
                                 删除
-                              </Button>
+                              </Button>}
                             </Space>
                           ),
                         },
@@ -1756,9 +1771,8 @@ function ModelBoardConfig() {
                       description={
                         <ol className="mbc-guide-list">
                           <li>从下拉列表选择要管理的模型</li>
-                          <li>点击"上传报告"手动上传 JSON 格式的报告</li>
-                          <li>点击"同步报告"从 GitHub Actions 自动同步最新报告</li>
-                          <li>使用编辑/删除按钮管理已有报告</li>
+                          {canEditReports && <li>点击"上传报告"手动上传 JSON 格式的报告</li>}
+                          {canSync && <li>点击"同步报告"从 GitHub Actions 自动同步最新报告</li>}
                         </ol>
                       }
                       type="info"
@@ -1769,13 +1783,13 @@ function ModelBoardConfig() {
               </div>
             ),
           },
-        ]}
+        ].filter(tab => tab.key !== 'reports' || canReadReports)}
       />
 
       {/* 模型管理弹窗 */}
       <Modal
         title={editingModel ? '编辑模型' : '创建模型'}
-        open={isModelModalVisible}
+        open={canEdit && isModelModalVisible}
         onCancel={() => {
           setIsModelModalVisible(false)
           modelForm.resetFields()
@@ -1848,14 +1862,14 @@ function ModelBoardConfig() {
             </Col>
           </Row>
 
-          <Divider className="mbc-section-divider" />
-
-          <Form.Item label="启动命令配置">
-            <StartupCommandsEditor
-              key={editorKey}
-              form={modelForm}
-            />
-          </Form.Item>
+          {canEditCommands && (
+            <>
+              <Divider className="mbc-section-divider" />
+              <Form.Item label="启动命令配置">
+                <StartupCommandsEditor key={editorKey} form={modelForm} />
+              </Form.Item>
+            </>
+          )}
 
           <div className="mbc-modal-footer">
             <Button
@@ -1881,7 +1895,7 @@ function ModelBoardConfig() {
       {/* 报告上传弹窗 */}
       <Modal
         title="上传模型报告"
-        open={isUploadModalVisible}
+        open={canEditReports && isUploadModalVisible}
         onCancel={() => {
           setIsUploadModalVisible(false)
           setReportContent('')
@@ -2206,7 +2220,7 @@ function ModelBoardConfig() {
 
       {/* 报告编辑弹窗 */}
       <ReportEditModal
-        visible={isEditModalVisible}
+        visible={canEditReports && isEditModalVisible}
         report={editingReport}
         modelId={reportListModelId || 0}
         onClose={() => {
@@ -2270,7 +2284,7 @@ function ModelBoardConfig() {
             )}
 
             {/* 启动命令配置 */}
-            {viewingModel.startup_commands && (
+            {canReadCommands && viewingModel.startup_commands && (
               <Card size="small" title="启动命令配置" className="mbc-detail-card">
                 <StartupCommandDisplay
                   modelId={viewingModel.id}
@@ -2290,8 +2304,8 @@ function ModelBoardConfig() {
 
       {/* 报告详情弹窗 */}
       <ReportDetailModal
-        visible={isDetailModalVisible}
-        report={viewingReport}
+        visible={canReadReports && isDetailModalVisible}
+        report={canReadReports ? viewingReport : null}
         onClose={() => {
           setIsDetailModalVisible(false)
           setViewingReport(null)

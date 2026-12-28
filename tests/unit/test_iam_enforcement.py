@@ -1,6 +1,7 @@
 """Contract checks against the actual FastAPI application. No live infrastructure."""
 import json
 import os
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,6 +23,7 @@ from image_build_monitor.service import ImageBuildMonitorService
 OVERVIEW_ROUTES = {
     "GET /api/v1/community/overview/workflows",
     "GET /api/v1/community/overview/models",
+    "GET /api/v1/community/overview/pull-requests",
     "GET /api/v1/community/overview/status",
     "GET /api/v1/community/overview/activity/{project}",
 }
@@ -29,9 +31,13 @@ OVERVIEW_ROUTES = {
 
 def test_every_registered_api_has_an_explicit_policy():
     menus = json.loads((Path(__file__).resolve().parents[2] / "frontend/src/permissions.json").read_text("utf-8"))
-    assert len(menus) == len(set(menus.values())) == 42
+    # The overview is a second view of the monitor, not another permission grant.
+    assert menus["/image-build-overview"] == menus["/image-build-monitor"] == "image.monitor.read"
+    assert menus["/image-build"] == "image.build.read"
+    assert len(menus) == 43
+    assert len(set(menus.values())) == 42
     assert all(code.endswith(".read") and code in builtin_permissions("super_admin") for code in menus.values())
-    assert sum(code in builtin_permissions("admin") for code in menus.values()) == 37
+    assert len(set(menus.values()) & builtin_permissions("admin")) == 37
     paths = create_app().openapi()["paths"]
     methods = {"get", "post", "patch", "put", "delete", "head", "options"}
     actual = {f"{m.upper()} {path}" for path, spec in paths.items() for m in spec if m in methods}
@@ -43,6 +49,46 @@ def test_every_registered_api_has_an_explicit_policy():
     assert "iam.role.assign" not in builtin_permissions("admin")
     assert "iam.user.reset" not in builtin_permissions("admin")
     assert "ci.failure.analyze" not in builtin_permissions("admin")
+
+
+def test_page_grants_are_self_contained_and_only_include_reads():
+    menus = json.loads((Path(__file__).resolve().parents[2] / "frontend/src/permissions.json").read_text("utf-8"))
+    basic = set(menus.values())
+    assert basic == {code for code in PERMISSIONS if code.endswith(".read") and PERMISSIONS[code]["level"] != "N"}
+    for code in basic:
+        assert REQUIRED[code] == {code}
+        assert any(verb.startswith("GET ") and grant == code for verb, grant in ROUTE_PERMISSIONS.items()), code
+    # Only allowlisted read-only queries may use a non-GET method with page access.
+    assert {key for key, code in ROUTE_PERMISSIONS.items() if code in basic and not key.startswith("GET ")} == {
+        "POST /api/v1/commit-analysis/{project}/batch",
+        "POST /api/v1/contributor-board/settings/scoring/versions/compare",
+        "POST /api/v1/daily-pipeline/schedule/preview",
+        "POST /api/v1/project-dashboard/compare-tags",
+    }
+    for path, grant in {
+        "GET /api/v1/ci/workflow-watch-config": "ci.config.read",
+        "GET /api/v1/workflows": "config.ci.read",
+        "GET /api/v1/workflows/{workflow_id}": "config.ci.read",
+        "GET /api/v1/models/board/configs": "config.model.read",
+        "GET /api/v1/models/{model_id}/reports": "model.read",
+        "GET /api/v1/performance": "model.read",
+        "GET /api/v1/models/{model_id}/startup-commands": "model.commands",
+        "PUT /api/v1/project-dashboard/config/{config_key}": "project.matrix",
+        "PUT /api/v1/project-dashboard/model-support-matrix": "project.matrix",
+    }.items():
+        assert ROUTE_PERMISSIONS[path] == grant
+
+
+def test_retired_grants_never_create_new_access_or_break_retained_pages():
+    from iam.store import delegable_permissions
+
+    retired = {"home.metrics", "model.performance", "ci.workflow.watch_view", "config.project.edit"}
+    assert not retired.intersection(PERMISSIONS)
+    assert not delegable_permissions(sorted(retired), admin=True)
+    pages = {"home.read", "model.read", "ci.workflow.read", "config.project.read"}
+    assert delegable_permissions(sorted(retired | pages), admin=True) == pages
+    assert not guard.allows({"project.read", "project.matrix"}, "project.matrix")
+    assert guard.allows({"config.project.read", "project.matrix"}, "project.matrix")
 
 
 def test_member_defaults_allow_overview_metrics_selected_summaries_and_single_failure_edits():
@@ -68,13 +114,12 @@ def test_member_defaults_allow_overview_metrics_selected_summaries_and_single_fa
         summary_routes[f"GET /api/v1/community/{page['source']}"] = code
     assert len(summary_routes) == len(summaries)
     assert summary_routes.items() <= ROUTE_PERMISSIONS.items()
-    assert PERMISSIONS["home.metrics"]["level"] == "D"
-    assert REQUIRED["home.metrics"] == {"home.read", "home.metrics"}
-    assert {route for route, code in ROUTE_PERMISSIONS.items() if code == "home.metrics"} == OVERVIEW_ROUTES
+    assert REQUIRED["home.read"] == {"home.read"}
+    assert {route for route, code in ROUTE_PERMISSIONS.items() if code == "home.read"} == OVERVIEW_ROUTES
     # The CI report remains a delegable page, but is no longer a member default.
     default_summaries = {route: code for route, code in summary_routes.items() if code != "ci.report.summary"}
     assert member == {
-        "home.read", "home.metrics", "daily.overview.read", "main2main.read",
+        "home.read", "daily.overview.read", "main2main.read",
         "ci.failure.read", "ci.failure.update", "ci.failure.update_all",
         *default_summaries.values(),
     }
@@ -119,11 +164,52 @@ def test_member_overview_does_not_grant_report_or_source_details(monkeypatch):
     access["permissions"].append("ci.report.summary")
     assert client.get(report).status_code == 200
     assert client.get("/api/v1/ci/reports/comprehensive").status_code == 403
-    for permission in ("home.read", "home.metrics"):
-        access["permissions"] = [permission]
+    for permissions, status in [(["home.read"], 200), (["home.metrics"], 403), ([], 403)]:
+        access["permissions"] = permissions
         for route in OVERVIEW_ROUTES:
             path = route.split()[1].format(project="ascend")
-            assert client.get(path).status_code == 403, path
+            assert client.get(path).status_code == status, path
+        assert client.get("/api/v1/community/pull-requests").status_code == 403
+
+
+def test_shared_release_todos_require_runtime_config_access_and_recent_login(monkeypatch):
+    from release_management import third_party_todo_store
+
+    app = create_app()
+    db = MagicMock()
+    actor = SimpleNamespace(id=10, role="super_admin", username="operator", is_active=True)
+    access = {"permissions": ["release.read"], "authorization_version": "v1"}
+    auth_time = 0
+
+    async def authenticate(credentials, session, *, request):
+        request.state.auth_time = auth_time
+        return actor
+
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[get_current_user] = lambda: actor
+    monkeypatch.setattr(guard, "get_current_user", authenticate)
+    monkeypatch.setattr(guard, "effective_access", AsyncMock(return_value=access))
+    dismiss = AsyncMock(return_value={"key": "example"})
+    restore = AsyncMock(return_value=True)
+    monkeypatch.setattr(third_party_todo_store, "dismiss_todo", dismiss)
+    monkeypatch.setattr(third_party_todo_store, "restore_todo", restore)
+    client = TestClient(app, headers={"Authorization": "Bearer unit-test"})
+    base = "/api/v1/release-management/third-party/module-overview"
+    assert ROUTE_PERMISSIONS[f"GET {base}"] == "release.read"
+    for action in ("dismiss-todo", "restore-todo"):
+        path = f"{base}/{action}"
+        assert ROUTE_PERMISSIONS[f"POST {path}"] == "release.maintain"
+        assert client.post(path, json={"key": "example"}).status_code == 403
+    access["permissions"].append("release.maintain")
+    for action in ("dismiss-todo", "restore-todo"):
+        assert client.post(f"{base}/{action}", json={"key": "example"}).status_code == 428
+    dismiss.assert_not_awaited()
+    restore.assert_not_awaited()
+    auth_time = int(time.time())
+    assert client.post(f"{base}/dismiss-todo", json={"key": "example"}).status_code == 200
+    assert client.post(f"{base}/restore-todo", json={"key": "example"}).status_code == 200
+    dismiss.assert_awaited_once_with(db, key="example", dismissed_by="operator", ttl_days=7, item_snapshot=None)
+    restore.assert_awaited_once_with(db, key="example")
 
 
 def test_publication_read_does_not_fetch_or_write_without_refresh(monkeypatch):
@@ -185,10 +271,14 @@ def test_business_routes_reject_anonymous_and_zero_permissions(monkeypatch):
     assert client.get("/api/v1/ci/daily-failures/export", headers=headers).status_code == 403
     access["permissions"] = ["ci.workflow.watch_view"]
     watch = "/api/v1/ci/workflow-watch-config"
-    assert client.get(watch, headers=headers).status_code == 403  # missing prerequisite
+    assert client.get(watch, headers=headers).status_code == 403
     access["permissions"].append("ci.workflow.read")
+    assert client.get(watch, headers=headers).status_code == 403  # Legacy grants cannot open settings.
+    actor.role = "admin"
+    access["permissions"] = ["ci.config.read"]
     monkeypatch.setattr(ci, "get_watch_config", AsyncMock(return_value=ci.WorkflowWatchConfigSchema(syncDaysBack=7)))
     assert client.get(watch, headers=headers).status_code == 200
+    assert client.get(watch + "/workflow-inputs", headers=headers).status_code == 403
     assert client.put(watch, json={}, headers=headers).status_code == 403
     access["permissions"] = []
     assert client.get(watch, headers=headers).status_code == 403

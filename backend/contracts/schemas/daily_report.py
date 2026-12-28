@@ -17,6 +17,8 @@ class DailyReportConfigResponse(BaseModel):
     report_from_email: str = ""
     report_recipients: str = ""
     report_cc_recipients: str = ""
+    recipient_count: int | None = None
+    cc_count: int | None = None
     report_subject_template: str = "vLLM Ascend 运行报告 - {date}"
     report_enabled: bool = True
     report_schedule_hour: int = 8

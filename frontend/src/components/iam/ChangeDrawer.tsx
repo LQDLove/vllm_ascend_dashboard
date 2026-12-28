@@ -1,11 +1,12 @@
 import { useState } from 'react'
-import { Alert, App, Button, Checkbox, DatePicker, Drawer, Flex, Form, Input, Select, Switch, Tag, Typography } from 'antd'
+import { Alert, App, Button, Checkbox, DatePicker, Drawer, Flex, Form, Input, Select, Switch, Typography } from 'antd'
 import { useQueryClient } from '@tanstack/react-query'
 import { previewChange, type Member, type MemberDraft, type Permission, type Role, type RoleDraft } from '../../services/iam'
 import { responseErrorText } from '../../utils/requestError'
 import dayjs from 'dayjs'
 import { expiredRoles, expiryLabel, selectedExpirations } from './selection'
 import PermissionList from './PermissionList'
+import ChangeSummary from './ChangeSummary'
 
 export type Editor = { member: Member } | { role?: Role; remove?: boolean }
 
@@ -24,6 +25,7 @@ export default function ChangeDrawer({ target, roles, catalog, onClose }: Props)
   const client = useQueryClient()
   const [form] = Form.useForm<Fields>()
   const [review, setReview] = useState<Review>()
+  const [automatic, setAutomatic] = useState<Set<string>>(() => new Set())
   const [busy, setBusy] = useState(false)
   const [confirmed, setConfirmed] = useState(false)
   const [failure, setFailure] = useState('')
@@ -99,7 +101,7 @@ export default function ChangeDrawer({ target, roles, catalog, onClose }: Props)
   return (
     <Drawer
       open
-      width="min(100vw, 680px)"
+      width={member || remove ? 'min(100vw, 680px)' : 'min(100vw, 1024px)'}
       title={review ? '确认授权变更' : label}
       onClose={onClose}
       closable={!busy}
@@ -164,9 +166,10 @@ export default function ChangeDrawer({ target, roles, catalog, onClose }: Props)
         ) : role?.builtin ? (
           <>
             <Alert showIcon type="info" style={{ marginBottom: 16 }}
-              message={`影响当前 ${role.user_count} 名${role.name}及新增成员，不影响附加角色授权。`} />
+              message={`当前有 ${role.user_count} 名${role.name}。调整适用于现有和新增成员，不影响附加角色授权。`} />
             <Form.Item name="permissions">
-              <PermissionList catalog={catalog} baseRole={role.code} />
+              <PermissionList catalog={catalog} baseRole={role.code} original={role.permissions}
+                automatic={automatic} onAutomaticChange={setAutomatic} />
             </Form.Item>
           </>
         ) : (
@@ -184,20 +187,21 @@ export default function ChangeDrawer({ target, roles, catalog, onClose }: Props)
               <Input maxLength={48} placeholder="例如 ci_reviewer，创建后不可修改" disabled={!!role || busy} />
             </Form.Item>
             <Form.Item name="description" label="职责说明">
-              <Input.TextArea maxLength={500} rows={2} disabled={remove || busy} />
+              <Input.TextArea maxLength={500} autoSize={{ minRows: 1, maxRows: 3 }} disabled={remove || busy} />
             </Form.Item>
             <Form.Item name="permissions" label="菜单与操作权限" hidden={!!remove}>
-              <PermissionList catalog={catalog} />
+              <PermissionList catalog={catalog} original={role?.permissions}
+                automatic={automatic} onAutomaticChange={setAutomatic} />
             </Form.Item>
           </>
         )}
         <Form.Item name="reason" label="变更原因" rules={[{ required: true, whitespace: true, message: '请填写变更原因' }]}>
-          <Input.TextArea rows={2} maxLength={500} placeholder="说明授权范围或调整原因，将写入变更记录" />
+          <Input.TextArea autoSize={{ minRows: 1, maxRows: 3 }} maxLength={500} placeholder="说明授权范围或调整原因，将写入变更记录" />
         </Form.Item>
       </Form>
       {review && preview && (
         <Flex vertical gap={16} style={{ overflowWrap: 'anywhere' }}>
-          <Typography.Title level={5}>{label} · 影响 {preview.affected_users} 人</Typography.Title>
+          <Typography.Title level={5}>{label} · 关联 {preview.affected_users} 人</Typography.Title>
           {'role' in review.draft && member ? (
             <>
               <div>基础角色：{nameOf(member.role)} → {nameOf(review.draft.role)}</div>
@@ -209,19 +213,7 @@ export default function ChangeDrawer({ target, roles, catalog, onClose }: Props)
             <div>角色：{review.draft.name}（{review.draft.code}）{review.draft.description && ` · ${review.draft.description}`}</div>
           )}
           <div>变更原因：{review.draft.reason}</div>
-          {(['added', 'removed'] as const).map((key) => (
-            <div key={key}>
-              <p>{key === 'added' ? '新增' : '移除'}权限（{preview[key].length}）</p>
-              <Flex wrap gap={6}>
-                {preview[key].map((code) => {
-                  const item = catalog.find((p) => p.code === code)
-                  return <Tag key={code} color={key === 'added' ? 'blue' : 'red'} style={{ maxWidth: '100%', whiteSpace: 'normal' }}>
-                    {item ? `${item.feature} · ${item.name}` : code}
-                  </Tag>
-                })}
-              </Flex>
-            </div>
-          ))}
+          <ChangeSummary preview={preview} catalog={catalog} automatic={automatic} />
           {adminChange && <Checkbox checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)}>
             我确认变更此成员的超级管理员身份，已核实其管理范围
           </Checkbox>}

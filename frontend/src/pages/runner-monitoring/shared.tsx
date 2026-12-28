@@ -1,6 +1,8 @@
 import { Alert, Button, Space, Tag, Tooltip, Typography } from 'antd'
 import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
+import { usePermissions } from '../../hooks/usePermissions'
+import { canVisit } from '../../utils/routeAccess'
 import type { RunnerClusterHealth } from '../../services/runnerMonitoring'
 
 const { Text } = Typography
@@ -172,6 +174,13 @@ export const RunnerLink = ({ repository }: { repository?: string | null }) => {
   )
 }
 
-export const ClusterLink = ({ cluster }: { cluster: string }) => (
-  <Link to={`/runners?tab=inventory&cluster=${encodeURIComponent(cluster)}`}>{cluster}</Link>
-)
+export const ClusterLink = ({ cluster }: { cluster: string }) => {
+  const can = usePermissions()
+  if (!can('resource.read')) return <>{cluster}</>
+  return <Link to={`/runners?tab=inventory&cluster=${encodeURIComponent(cluster)}`}>{cluster}</Link>
+}
+
+export const JobDetailLink = ({ to, children }: { to: string; children: ReactNode }) => {
+  const can = usePermissions()
+  return canVisit(to, can) ? <Link to={to}>{children}</Link> : null
+}

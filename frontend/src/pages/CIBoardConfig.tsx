@@ -26,7 +26,9 @@ import {
   EyeOutlined,
 } from '@ant-design/icons'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import api from '../services/api'
+import { usePermissions } from '../hooks/usePermissions'
+import { createWorkflow, deleteWorkflow, listWorkflows, updateWorkflow, type Workflow } from '../services/ciBoardConfig'
+import type { Can } from '../utils/routeAccess'
 import {
   useJobOwners,
   useCreateJobOwner,
@@ -44,37 +46,18 @@ const { Text, Title } = Typography
 
 // ============ Workflow 管理相关类型和函数 ============
 
-interface Workflow {
-  id: number
-  workflow_name: string
-  workflow_file: string
-  hardware: string
-  event?: string | null
-  actor?: string | null
-  description?: string
-  enabled: boolean
-  display_order: number
-  stats_start_hour?: number | null
-  stats_end_hour?: number | null
-  materialize_name_regex?: string | null
-  auto_failure_analysis_enabled: boolean
-  last_sync_at?: string | null
-}
-
 const useWorkflows = () => {
   return useQuery({
-    queryKey: ['ci-workflows'],
-    queryFn: async () => {
-      const response = await api.get<Workflow[]>('/workflows')
-      return response.data
-    },
+    // 与运行页的名称列表隔离，保留共同前缀以便配置变更时一并刷新。
+    queryKey: ['ci-workflows', 'board-config'],
+    queryFn: listWorkflows,
   })
 }
 
 const useCreateWorkflow = () => {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: (data: Partial<Workflow>) => api.post('/workflows', data),
+    mutationFn: createWorkflow,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['ci-workflows'] })
       message.success('创建成功')
@@ -89,7 +72,7 @@ const useUpdateWorkflow = () => {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: ({ id, data }: { id: number; data: Partial<Workflow> }) =>
-      api.put(`/workflows/${id}`, data),
+      updateWorkflow(id, data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['ci-workflows'] })
       message.success('更新成功')
@@ -103,7 +86,7 @@ const useUpdateWorkflow = () => {
 const useDeleteWorkflow = () => {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: (id: number) => api.delete(`/workflows/${id}`),
+    mutationFn: deleteWorkflow,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['ci-workflows'] })
       message.success('删除成功')
@@ -118,7 +101,7 @@ const useToggleWorkflow = () => {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: ({ id, enabled }: { id: number; enabled: boolean }) =>
-      api.put(`/workflows/${id}`, { enabled }),
+      updateWorkflow(id, { enabled }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['ci-workflows'] })
       message.success('状态已更新')
@@ -144,6 +127,19 @@ interface JobConfigItem {
 }
 
 function CIBoardConfig() {
+  const can = usePermissions()
+  return can('config.ci.read') ? <BoardSettings can={can} /> : null
+}
+
+function ReadOnlyStatus({ active, on, off }: { active: boolean; on: string; off: string }) {
+  return <Tag className={`cibc-tag cibc-tag--${active ? 'success' : 'neutral'}`}>{active ? on : off}</Tag>
+}
+
+function BoardSettings({ can }: { can: Can }) {
+  const canEditWorkflows = can('config.ci.workflow_edit')
+  const canDeleteWorkflows = can('config.ci.workflow_delete')
+  const canToggleAnalysis = canEditWorkflows && can('ci.config.auto_analysis')
+  const canEditJobs = can('config.ci.edit')
   const [activeTab, setActiveTab] = useState('workflows')
 
   // Workflow 管理状态
@@ -174,6 +170,7 @@ function CIBoardConfig() {
   const toggleWorkflowMutation = useToggleWorkflow()
 
   const handleToggleAutoAnalysis = async (record: Workflow, checked: boolean) => {
+    if (!canToggleAnalysis) return
     setTogglingAnalysisIds((prev) => ({ ...prev, [record.id]: true }))
     try {
       await updateWorkflowMutation.mutateAsync({
@@ -192,6 +189,7 @@ function CIBoardConfig() {
   }
 
   const handleToggleWorkflowEnabled = async (record: Workflow, checked: boolean) => {
+    if (!canEditWorkflows) return
     setTogglingEnabledIds((prev) => ({ ...prev, [record.id]: true }))
     try {
       await toggleWorkflowMutation.mutateAsync({ id: record.id, enabled: checked })
@@ -242,15 +240,16 @@ function CIBoardConfig() {
       dataIndex: 'auto_failure_analysis_enabled',
       key: 'auto_failure_analysis_enabled',
       width: 110,
-      render: (enabled: boolean, record: Workflow) => (
+      render: (enabled: boolean, record: Workflow) => canToggleAnalysis ? (
         <Switch
+          aria-label={`${record.workflow_name} 自动失败分析`}
           checked={enabled}
           loading={!!togglingAnalysisIds[record.id]}
           checkedChildren="开启"
           unCheckedChildren="关闭"
           onChange={(checked) => void handleToggleAutoAnalysis(record, checked)}
         />
-      ),
+      ) : <ReadOnlyStatus active={enabled} on="开启" off="关闭" />,
     },
     {
       title: '事件',
@@ -291,33 +290,28 @@ function CIBoardConfig() {
       title: '启用',
       key: 'enabled',
       width: 80,
-      render: (_: unknown, record: Workflow) => (
+      render: (_: unknown, record: Workflow) => canEditWorkflows ? (
         <Switch
+          aria-label={`启用 ${record.workflow_name}`}
           checked={record.enabled}
           loading={!!togglingEnabledIds[record.id]}
           onChange={(checked) => void handleToggleWorkflowEnabled(record, checked)}
         />
-      ),
+      ) : <ReadOnlyStatus active={record.enabled} on="已启用" off="已停用" />,
     },
     {
       title: '操作',
       key: 'action',
+      hidden: !canEditWorkflows && !canDeleteWorkflows,
       width: 150,
       render: (_: unknown, record: Workflow) => (
         <Space>
-          <Button
-            type="link"
-            size="small"
-            icon={<EditOutlined />}
-            onClick={() => {
-              setEditingWorkflow(record)
-              workflowForm.setFieldsValue(record)
-              setIsWorkflowModalVisible(true)
-            }}
-          >
-            编辑
-          </Button>
-          <Button
+          {canEditWorkflows && (
+            <Button type="link" size="small" icon={<EditOutlined />} onClick={() => openWorkflowModal(record)}>
+              编辑
+            </Button>
+          )}
+          {canDeleteWorkflows && <Button
             type="link"
             size="small"
             danger
@@ -333,7 +327,7 @@ function CIBoardConfig() {
             }}
           >
             删除
-          </Button>
+          </Button>}
         </Space>
       ),
     },
@@ -353,11 +347,17 @@ function CIBoardConfig() {
 
   // 处理 Workflow 创建/更新
   const handleWorkflowFinish = async (values: Parameters<typeof createWorkflowMutation.mutateAsync>[0]) => {
+    if (!canEditWorkflows) return
+    const data = { ...values }
+    if (!canToggleAnalysis) {
+      if (editingWorkflow) delete data.auto_failure_analysis_enabled
+      else data.auto_failure_analysis_enabled = false
+    }
     try {
       if (editingWorkflow) {
-        await updateWorkflowMutation.mutateAsync({ id: editingWorkflow.id, data: values })
+        await updateWorkflowMutation.mutateAsync({ id: editingWorkflow.id, data })
       } else {
-        await createWorkflowMutation.mutateAsync(values)
+        await createWorkflowMutation.mutateAsync(data)
       }
       setIsWorkflowModalVisible(false)
       workflowForm.resetFields()
@@ -492,9 +492,11 @@ function CIBoardConfig() {
       key: 'visibility',
       width: 100,
       render: (_: unknown, record: JobConfigItem) => {
+        if (!canEditJobs) return <ReadOnlyStatus active={!record.is_hidden} on="显示" off="隐藏" />
         const rowKey = `${record.workflow_name}-${record.job_name}`
         return (
           <Switch
+            aria-label={`显示 ${record.job_name}`}
             checkedChildren="显示"
             unCheckedChildren="隐藏"
             checked={!record.is_hidden}
@@ -508,6 +510,7 @@ function CIBoardConfig() {
     {
       title: '操作',
       key: 'action',
+      hidden: !canEditJobs,
       width: 100,
       render: (_: unknown, record: JobConfigItem) => (
         <Button
@@ -531,6 +534,7 @@ function CIBoardConfig() {
 
   // 切换 Job 显示/隐藏状态
   const handleJobToggleHidden = async (record: JobConfigItem) => {
+    if (!canEditJobs) return
     const rowKey = `${record.workflow_name}-${record.job_name}`
     const newIsHidden = !record.is_hidden
     setTogglingJobKeys((prev) => ({ ...prev, [rowKey]: true }))
@@ -554,6 +558,7 @@ function CIBoardConfig() {
 
   // 处理 Job 配置创建/更新
   const handleJobFinish = async (values: Omit<import('../services/jobOwners').JobOwnerCreate, 'owner'> & { owner: string | string[] }) => {
+    if (!canEditJobs) return
     // owner 字段是数组（tags 模式），取第一个元素
     const ownerValue = Array.isArray(values.owner)
       ? values.owner[0] 
@@ -639,7 +644,7 @@ function CIBoardConfig() {
                       共 {workflows.length} 个 Workflow
                     </Text>
                   </div>
-                  <div className="cibc-toolbar-right">
+                  {canEditWorkflows && <div className="cibc-toolbar-right">
                     <Button
                       type="primary"
                       icon={<PlusOutlined />}
@@ -647,7 +652,7 @@ function CIBoardConfig() {
                     >
                       创建 Workflow
                     </Button>
-                  </div>
+                  </div>}
                 </div>
 
                 {/* Workflow 列表 */}
@@ -716,6 +721,7 @@ function CIBoardConfig() {
                     <div className="cibc-hidden-toggle">
                       <Text strong>显示隐藏：</Text>
                       <Switch
+                        aria-label="筛选隐藏的 Job"
                         checked={showHidden}
                         onChange={setShowHidden}
                       />
@@ -746,7 +752,7 @@ function CIBoardConfig() {
       {/* Workflow 管理弹窗 */}
       <Modal
         title={editingWorkflow ? '编辑 Workflow' : '创建 Workflow'}
-        open={isWorkflowModalVisible}
+        open={canEditWorkflows && isWorkflowModalVisible}
         onCancel={() => {
           if (createWorkflowMutation.isPending || updateWorkflowMutation.isPending) return
           setIsWorkflowModalVisible(false)
@@ -869,11 +875,11 @@ function CIBoardConfig() {
               <Form.Item
                 name="auto_failure_analysis_enabled"
                 label="自动失败分析"
-                initialValue={true}
+                initialValue={canToggleAnalysis}
                 valuePropName="checked"
                 tooltip="仅控制此 Workflow 的失败 Job 是否由同步任务自动排队分析；不影响 CI 同步、失败追踪和手动分析。"
               >
-                <Switch checkedChildren="开启" unCheckedChildren="关闭" />
+                <Switch disabled={!canToggleAnalysis} checkedChildren="开启" unCheckedChildren="关闭" />
               </Form.Item>
             </Col>
             <Col xs={24} sm={12}>
@@ -919,7 +925,7 @@ function CIBoardConfig() {
       {/* Job 配置弹窗 */}
       <Modal
         title={isJobEditMode ? '编辑 Job 责任人' : '配置 Job 责任人'}
-        open={isJobModalVisible}
+        open={canEditJobs && isJobModalVisible}
         onCancel={() => {
           if (createJobOwnerMutation.isPending || updateJobOwnerMutation.isPending) return
           setIsJobModalVisible(false)

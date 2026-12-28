@@ -1455,6 +1455,25 @@ async def get_workflow_watch_config(
     return await get_watch_config(db)
 
 
+def _require_watch_rule_changes(
+    request: Request,
+    previous: WorkflowWatchConfigSchema,
+    payload: WorkflowWatchConfigSchema,
+) -> None:
+    """配置和规则共用 PUT；只对实际发生的规则变更追加鉴权。"""
+    # 保存时会去掉 ID 首尾空白，并为缺失值生成 ID，不能据此混淆增删操作。
+    new_ids = {rule.id.strip() for rule in payload.rules}
+    if "" in new_ids or len(new_ids) != len(payload.rules):
+        raise HTTPException(422, "Workflow 规则 ID 不能为空或重复")
+
+    retained = [rule for rule in previous.rules if rule.id in new_ids]
+    if len({rule.id for rule in retained}) < len(previous.rules):
+        require(request, "ci.config.delete")
+    # 保留顺序比较，纯删除无需编辑权限；更改过滤开关会影响所有规则。
+    if retained != payload.rules or previous.filterEnabled != payload.filterEnabled:
+        require(request, "ci.config.edit")
+
+
 @router.put("/workflow-watch-config", response_model=WorkflowWatchConfigSchema)
 async def update_workflow_watch_config(
     payload: WorkflowWatchConfigSchema,
@@ -1467,6 +1486,7 @@ async def update_workflow_watch_config(
     from services.ci_agent_config import get_ci_auto_analysis_state
 
     previous = await get_watch_config(db)
+    _require_watch_rule_changes(request, previous, payload)
     if payload.syncDaysBack > previous.syncDaysBack and (await get_ci_auto_analysis_state(db))[0]:
         require(request, "ci.config.auto_analysis")
         if confirm_history_from != previous.syncDaysBack:
@@ -1482,13 +1502,17 @@ async def update_workflow_watch_config(
 async def get_workflow_yaml_inputs(
     db: DbSession,
     _: CurrentUser,
+    request: Request,
     workflow_file: str = Query(..., min_length=1),
     repository: str | None = Query(None),
     branch: str = Query("main"),
 ):
     """从 GitHub 同步指定代码仓/分支下 Workflow YAML 中定义的 inputs 参数列表。"""
+    require(request, "ci.config.watch")
     cfg = await get_watch_config(db)
-    target_repo = (repository or cfg.defaultRepository).strip()
+    target_repo = (repository or cfg.defaultRepository or "").strip()
+    if not target_repo:
+        raise HTTPException(422, "请指定 Workflow 代码仓")
     try:
         workflow_name, inputs = await fetch_workflow_yaml_inputs(
             db, target_repo, workflow_file, branch
@@ -4966,14 +4990,24 @@ async def update_failure_analysis_agent_config(
     data: dict,
     _: CurrentAdminUser,
     db: DbSession,
+    request: Request,
 ):
     """更新 CI 失败分析独立 DSH Agent 配置。"""
     from pydantic import ValidationError
 
-    from services.ci_agent_config import CIAgentConfigUpdateRequest, save_ci_agent_config
+    from services.ci_agent_config import (
+        CIAgentConfigUpdateRequest,
+        get_ci_agent_config,
+        save_ci_agent_config,
+    )
 
     try:
         payload = CIAgentConfigUpdateRequest.model_validate(data)
+        previous = await get_ci_agent_config(db)
+        if "automatic" not in payload.model_fields_set:
+            payload.automatic = previous.automatic
+        elif payload.automatic != previous.automatic:
+            require(request, "ci.config.auto_analysis")
         return await save_ci_agent_config(db, payload)
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc.errors()[0].get("msg", "参数校验失败"))) from exc

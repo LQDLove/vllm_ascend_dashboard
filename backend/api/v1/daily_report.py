@@ -6,7 +6,7 @@ from datetime import date as DateType
 from datetime import timedelta
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import HTMLResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,6 +24,7 @@ from contracts.schemas.daily_report import (
     DailyReportHistoryResponse,
     DailyReportTriggerResponse,
 )
+from iam.guard import allows
 from infrastructure.core.config import settings
 from infrastructure.core.email import SMTP_CONFIG_KEY, get_smtp_config
 from infrastructure.persistence.models import ProjectDashboardConfig, User
@@ -41,6 +42,34 @@ def _public_performance_summary(summary: dict | None) -> dict | None:
     public = dict(summary)
     public.pop("_report_snapshot", None)
     return public
+
+
+def _report_data(item, grants: frozenset[str]) -> dict:
+    """Use the same projection for latest and history; summaries may contain free text."""
+    if allows(grants, "digest.preview"):
+        return {
+            "ci_summary": item.ci_summary,
+            "model_summary": item.model_summary,
+            "github_summary": item.github_summary,
+            "performance_summary": _public_performance_summary(item.performance_summary),
+            "ai_report_content": item.ai_report_content,
+        }
+
+    def numbers(summary, *keys):
+        return {key: summary[key] for key in keys if type((summary or {}).get(key)) in (int, float)}
+
+    return {
+        "ci_summary": numbers(item.ci_summary, "total_runs", "success_runs", "failure_runs", "success_rate"),
+        "model_summary": numbers(item.model_summary, "total_reports", "pass_count", "fail_count", "pass_rate"),
+        "github_summary": numbers(item.github_summary, "pr_count", "issue_count", "commit_count"),
+        "performance_summary": None,
+        "ai_report_content": None,
+    }
+
+
+def _recipient_count(addresses: str) -> int:
+    return sum(bool(address.strip()) for address in (addresses or "").split(","))
+
 
 router = APIRouter(prefix="/daily-report", tags=["每日运行报告"])
 
@@ -68,13 +97,22 @@ async def _write_config(db, key: str, value: dict, description: str = ""):
 
 @router.get("/config", response_model=DailyReportConfigResponse)
 async def get_report_config(
+    request: Request,
     current_user: Annotated[User, Depends(get_current_active_admin_user)],
     db: AsyncSession = Depends(get_db),
 ):
     """获取报告邮件推送配置（admin 权限）"""
-    smtp_config = await get_smtp_config(db)
     report_config = await _read_config(db, REPORT_CONFIG_KEY)
+    if not allows(request.state.grants, "digest.edit"):
+        return {
+            "recipient_count": _recipient_count(report_config.get("report_recipients", "")),
+            "cc_count": _recipient_count(report_config.get("report_cc_recipients", "")),
+            "report_enabled": report_config.get("report_enabled", settings.REPORT_ENABLED),
+            "report_schedule_hour": report_config.get("report_schedule_hour", settings.REPORT_SCHEDULE_HOUR),
+            "report_schedule_minute": report_config.get("report_schedule_minute", settings.REPORT_SCHEDULE_MINUTE),
+        }
 
+    smtp_config = await get_smtp_config(db)
     return DailyReportConfigResponse(
         smtp_host=smtp_config.get("smtp_host", ""),
         smtp_port=smtp_config.get("smtp_port", 587),
@@ -268,6 +306,7 @@ async def trigger_report(
 
 @router.get("/history", response_model=DailyReportHistoryListResponse)
 async def get_report_history(
+    request: Request,
     current_user: Annotated[User, Depends(get_current_active_admin_user)],
     db: AsyncSession = Depends(get_db),
     limit: int = Query(20, ge=1, le=100),
@@ -277,12 +316,18 @@ async def get_report_history(
     try:
         service = DailyReportService(db)
         items, total = await service.get_report_history(limit=limit, offset=offset)
+        grants = request.state.grants
+        can_edit = allows(grants, "digest.edit")
 
         return DailyReportHistoryListResponse(
             total=total,
             items=[
                 DailyReportHistoryResponse.model_validate(item).model_copy(
-                    update={"performance_summary": _public_performance_summary(item.performance_summary)}
+                    update={
+                        **_report_data(item, grants),
+                        "recipients": item.recipients if can_edit else f"{_recipient_count(item.recipients)} 人",
+                        "error_message": item.error_message if can_edit else None,
+                    }
                 )
                 for item in items
             ],
@@ -297,10 +342,11 @@ async def get_report_history(
 
 @router.get("/latest")
 async def get_latest_report(
+    request: Request,
     current_user: Annotated[User, Depends(get_current_user)],
     db: AsyncSession = Depends(get_db),
 ):
-    """获取最近一次报告内容（所有登录用户可访问）"""
+    """返回最近一次报告的汇总，正文需另有预览权限。"""
     try:
         service = DailyReportService(db)
         latest = await service.get_latest_report()
@@ -314,11 +360,7 @@ async def get_latest_report(
             "subject": latest.subject,
             "status": latest.status,
             "sent_at": latest.sent_at.isoformat() if latest.sent_at else None,
-            "ci_summary": latest.ci_summary,
-            "model_summary": latest.model_summary,
-            "github_summary": latest.github_summary,
-            "performance_summary": _public_performance_summary(latest.performance_summary),
-            "ai_report_content": latest.ai_report_content,
+            **_report_data(latest, request.state.grants),
         }
     except Exception as e:
         logger.error(f"Failed to get latest report: {e}")

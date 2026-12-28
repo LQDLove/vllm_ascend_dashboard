@@ -6,7 +6,7 @@ import { canEditDailyFailure, changedFailureFields } from './dailyFailureHelpers
 
 const member = { username: 'alice', role: 'user' }
 const own = ['ci.failure.read', 'ci.failure.update']
-const defaults = [...own, 'ci.failure.update_all', 'daily.overview.read', 'home.read', 'home.metrics',
+const defaults = [...own, 'ci.failure.update_all', 'daily.overview.read', 'home.read', 'main2main.read',
   ...Object.values(communityPages).map(page => page.permission).filter(code => code !== 'ci.report.summary')]
 
 describe('community failure tracking', () => {

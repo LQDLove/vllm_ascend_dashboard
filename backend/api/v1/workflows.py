@@ -2,11 +2,12 @@
 Workflow 配置管理 API
 """
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, HTTPException, Query, Request, status
 from sqlalchemy import select
 
 from api.deps import CurrentAdminUser, DbSession
 from contracts.schemas import WorkflowConfigCreate, WorkflowConfigResponse, WorkflowConfigUpdate
+from iam.guard import allows, require
 from infrastructure.persistence.models import WorkflowConfig
 
 router = APIRouter()
@@ -51,8 +52,16 @@ async def create_workflow(
     workflow_data: WorkflowConfigCreate,
     db: DbSession,
     _admin: CurrentAdminUser,
+    request: Request,
 ):
     """创建新的 workflow 配置"""
+    # 兼容显式开启的旧客户端；未授权时不能通过省略字段继承默认开启。
+    automatic = workflow_data.auto_failure_analysis_enabled
+    if "auto_failure_analysis_enabled" not in workflow_data.model_fields_set:
+        automatic = allows(request.state.grants, "ci.config.auto_analysis")
+    elif automatic:
+        require(request, "ci.config.auto_analysis")
+
     # 去除首尾空格
     workflow_name = workflow_data.workflow_name.strip()
     workflow_file = workflow_data.workflow_file.strip()
@@ -87,7 +96,7 @@ async def create_workflow(
         stats_start_hour=workflow_data.stats_start_hour,
         stats_end_hour=workflow_data.stats_end_hour,
         materialize_name_regex=(workflow_data.materialize_name_regex or None),
-        auto_failure_analysis_enabled=workflow_data.auto_failure_analysis_enabled,
+        auto_failure_analysis_enabled=automatic,
     )
     db.add(workflow)
     await db.commit()
@@ -102,6 +111,7 @@ async def update_workflow(
     workflow_data: WorkflowConfigUpdate,
     db: DbSession,
     _admin: CurrentAdminUser,
+    request: Request,
 ):
     """更新 workflow 配置"""
     stmt = select(WorkflowConfig).where(WorkflowConfig.id == workflow_id)
@@ -116,6 +126,12 @@ async def update_workflow(
 
     # 更新字段（去除首尾空格）
     update_data = workflow_data.model_dump(exclude_unset=True)
+    if "auto_failure_analysis_enabled" in update_data:
+        automatic = update_data["auto_failure_analysis_enabled"]
+        if automatic is None:
+            raise HTTPException(422, "自动失败分析必须为开启或关闭")
+        if automatic != workflow.auto_failure_analysis_enabled:
+            require(request, "ci.config.auto_analysis")
     for field, value in update_data.items():
         if isinstance(value, str):
             value = value.strip()
