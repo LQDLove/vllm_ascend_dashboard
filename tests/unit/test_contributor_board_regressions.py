@@ -5,7 +5,11 @@ import asyncio
 from datetime import UTC, date, datetime
 from types import SimpleNamespace
 
-from collector.contributor_sync import ContributorSyncCollector, _ensure_utc
+from collector.contributor_sync import (
+    ContributorSyncCollector,
+    _cursor_window_start,
+    _ensure_utc,
+)
 from contributor_board.policy_engine import PolicyAction, evaluate_policy
 from contributor_board.scoring_engine import (
     calculate_review_score,
@@ -200,3 +204,9 @@ def test_naive_since_is_normalized_before_comparison_with_github_timestamps():
     assert aware is not None
     assert aware.tzinfo is not None
     assert aware < github_time
+
+
+def test_repository_cursor_uses_timestamp_window_with_overlap():
+    window_end = datetime(2026, 12, 29, 8, 0, tzinfo=UTC)
+    cursor = SimpleNamespace(last_window_end_at=window_end, last_success_at=None)
+    assert _cursor_window_start(cursor) == datetime(2026, 12, 29, 7, 55, tzinfo=UTC)

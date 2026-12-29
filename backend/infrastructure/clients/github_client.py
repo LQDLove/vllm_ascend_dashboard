@@ -32,6 +32,142 @@ class _TokenState:
     disabled: bool = False
 
 
+def _graphql_review_nodes(node: dict[str, Any]) -> list[dict[str, Any]]:
+    reviews = (node.get("reviews") or {}).get("nodes") or []
+    return [
+        {
+            "id": review.get("databaseId"),
+            "state": str(review.get("state") or "COMMENTED").upper(),
+            "submitted_at": review.get("submittedAt"),
+            "user": {"login": (review.get("author") or {}).get("login") or ""},
+        }
+        for review in reviews
+    ]
+
+
+def _graphql_commit_nodes(node: dict[str, Any]) -> list[dict[str, Any]]:
+    commits = (node.get("commits") or {}).get("nodes") or []
+    result = []
+    for item in commits:
+        commit_info = item.get("commit") or {}
+        commit_author = commit_info.get("author") or {}
+        actor = item.get("author") or {}
+        result.append({
+            "sha": commit_info.get("oid") or "",
+            "commit": {
+                "message": commit_info.get("message") or "",
+                "author": {
+                    "name": commit_author.get("name") or "",
+                    "email": commit_author.get("email") or "",
+                    "date": commit_author.get("date") or commit_info.get("committedDate"),
+                },
+                "committed_date": commit_info.get("committedDate"),
+            },
+            "author": {
+                "login": actor.get("login") or "",
+                "id": actor.get("databaseId"),
+                "avatar_url": actor.get("avatarUrl"),
+                "name": actor.get("name"),
+            },
+        })
+    return result
+
+
+def _graphql_file_nodes(node: dict[str, Any]) -> list[dict[str, Any]]:
+    files = (node.get("files") or {}).get("nodes") or []
+    return [
+        {
+            "filename": item.get("path") or "",
+            "additions": item.get("additions") or 0,
+            "deletions": item.get("deletions") or 0,
+        }
+        for item in files
+    ]
+
+
+def _graphql_pr_details(node: dict[str, Any], include_reviews: bool) -> tuple[
+    list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]
+]:
+    author = node.get("author") or {}
+    pr = {
+        "number": node.get("number"),
+        "title": node.get("title") or "",
+        "body": node.get("body") or "",
+        "html_url": node.get("url") or "",
+        "state": "merged" if node.get("merged") else str(node.get("state") or "").lower(),
+        "created_at": node.get("createdAt"),
+        "updated_at": node.get("updatedAt"),
+        "merged_at": node.get("mergedAt"),
+        "merged": bool(node.get("merged")),
+        "additions": node.get("additions") or 0,
+        "deletions": node.get("deletions") or 0,
+        "changed_files": node.get("changedFiles") or 0,
+        "user": {
+            "login": author.get("login") or "",
+            "id": author.get("databaseId"),
+            "avatar_url": author.get("avatarUrl"),
+            "name": author.get("name"),
+        },
+    }
+    reviews = _graphql_review_nodes(node) if include_reviews else []
+    return pr, reviews, _graphql_commit_nodes(node), _graphql_file_nodes(node)
+
+
+def _graphql_pr_query(pr_numbers: list[int], include_reviews: bool) -> tuple[str, dict[str, Any]]:
+    variables: dict[str, Any] = {
+        "owner": "",
+        "repo": "",
+    }
+    definitions = ["$owner: String!", "$repo: String!"]
+    aliases = []
+    for index, number in enumerate(pr_numbers):
+        definitions.append(f"$n{index}: Int!")
+        variables[f"n{index}"] = number
+        review_block = """
+            reviews(first: 100) {
+              pageInfo { hasNextPage }
+              nodes { databaseId state submittedAt author { login } }
+            }
+        """ if include_reviews else ""
+        aliases.append(f"""
+          p{index}: pullRequest(number: $n{index}) {{
+            number title body url state createdAt updatedAt mergedAt merged
+            additions deletions changedFiles
+            author {{
+              login avatarUrl
+              ... on User {{ databaseId name }}
+            }}
+            {review_block}
+            commits(first: 100) {{
+              pageInfo {{ hasNextPage }}
+              nodes {{
+                commit {{
+                  oid message committedDate
+                  author {{ name email date }}
+                }}
+                author {{
+                  login avatarUrl
+                  ... on User {{ databaseId name }}
+                }}
+              }}
+            }}
+            files(first: 100) {{
+              pageInfo {{ hasNextPage }}
+              nodes {{ path additions deletions }}
+            }}
+          }}
+        """)
+    query = f"""
+      query({", ".join(definitions)}) {{
+        rateLimit {{ limit cost remaining resetAt }}
+        repository(owner: $owner, name: $repo) {{
+          {''.join(aliases)}
+        }}
+      }}
+    """
+    return query, variables
+
+
 class GitHubAPIError(Exception):
     """GitHub API 调用异常"""
     pass
@@ -116,6 +252,11 @@ class GitHubClient:
     def authenticated(self) -> bool:
         """当前客户端是否携带可用的 GitHub 凭据。"""
         return bool(self._credential)
+
+    @property
+    def token_count(self) -> int:
+        """当前池内未被禁用的 Token 数量。"""
+        return sum(1 for state in self._states if not state.disabled)
 
     def _create_http_client(self, credential: GitHubCredential | None = None) -> httpx.AsyncClient:
         active_credential = credential or self._credential
@@ -1397,6 +1538,52 @@ class GitHubClient:
             commits if isinstance(commits, list) else [],
             files if isinstance(files, list) else [],
         )
+
+    async def get_pr_details_batch(
+        self,
+        owner: str,
+        repo: str,
+        pr_numbers: list[int],
+        *,
+        include_reviews: bool = True,
+    ) -> dict[int, tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]]:
+        """用一次 GraphQL 查询批量获取 PR 详情。
+
+        返回结果只包含完整、未截断的 PR；缺失的 PR 由调用方回退到 REST，
+        因此超过 100 条 Review/Commit/File 的 PR 不会丢数据。
+        """
+        numbers = list(dict.fromkeys(int(number) for number in pr_numbers if number))
+        if not numbers:
+            return {}
+        query, variables = _graphql_pr_query(numbers, include_reviews)
+        variables["owner"] = owner
+        variables["repo"] = repo
+        try:
+            payload = await self._request(
+                "POST",
+                "/graphql",
+                data={"query": query, "variables": variables},
+            )
+        except GitHubAPIError as exc:
+            logger.warning("GraphQL PR detail batch failed, falling back to REST: %s", exc)
+            return {}
+        if not isinstance(payload, dict) or payload.get("errors"):
+            logger.warning("GraphQL PR detail batch returned errors, falling back to REST")
+            return {}
+        repository = (payload.get("data") or {}).get("repository") or {}
+        result: dict[int, tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]] = {}
+        for index, number in enumerate(numbers):
+            node = repository.get(f"p{index}")
+            if not isinstance(node, dict):
+                continue
+            sections = [node.get("commits") or {}, node.get("files") or {}]
+            if include_reviews:
+                sections.append(node.get("reviews") or {})
+            if any((section.get("pageInfo") or {}).get("hasNextPage") for section in sections):
+                # 该 PR 的关联数据超过 100 条，交给 REST 完整分页处理。
+                continue
+            result[number] = _graphql_pr_details(node, include_reviews)
+        return result
 
     async def get_pr_commits(
         self,

@@ -343,6 +343,26 @@ async def add_github_token_endpoint(
     finally:
         await github_client.close()
 
+    # 验证 Token 是否能访问当前配置的采集仓库，避免入池后才发现无权限。
+    from collector.contributor_sync import _resolve_repos
+
+    for owner, repo in _resolve_repos():
+        repo_client = GitHubClient(token, owner=owner, repo=repo)
+        try:
+            await repo_client.get_repo_info()
+        except GitHubAuthenticationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="GitHub Token 已被拒绝或已失效，请更换有效 Token",
+            ) from exc
+        except GitHubAPIError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"GitHub Token 无权访问仓库 {owner}/{repo}，或仓库不可用",
+            ) from exc
+        finally:
+            await repo_client.close()
+
     try:
         tokens = await add_github_token(token, source="manual")
     except ValueError as exc:
