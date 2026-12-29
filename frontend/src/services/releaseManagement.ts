@@ -825,6 +825,7 @@ export interface AIRecommendation {
   title: string
   description: string
   priority: string
+  target_tab?: string
 }
 
 export interface AIRiskFactor {

@@ -851,6 +851,7 @@ interface ThirdPartyTabProps {
   onOpenAiEvaluation?: () => void
   onWorkflowChange?: (id: number | undefined) => void
   onBranchChange?: (branch: string | undefined) => void
+  subtabRequest?: { key: string; seq: number } | null
 }
 
 function CategoryComponentTable({
@@ -1425,6 +1426,7 @@ function ThirdPartyTab({
   onOpenAiEvaluation,
   onWorkflowChange,
   onBranchChange,
+  subtabRequest,
 }: ThirdPartyTabProps) {
   const can = usePermissions()
   const canEditBaseline = can('release.baseline')
@@ -1436,6 +1438,19 @@ function ThirdPartyTab({
   /* ─── 工作流 & 执行选择 ─── */
   const [wfId, setWfId] = useState<number | undefined>()
   const [activeTab, setActiveTab] = useState('overview')
+  useEffect(() => {
+    const key = subtabRequest?.key
+    if (key && [
+      'overview',
+      'branch',
+      'inspection',
+      'trend',
+      'governance',
+      'dependency-governance',
+    ].includes(key)) {
+      setActiveTab(key)
+    }
+  }, [subtabRequest])
   const [branch, setBranch] = useState<string | undefined>()
   useEffect(() => {
     onBranchChange?.(branch)

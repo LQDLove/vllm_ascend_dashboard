@@ -217,6 +217,9 @@ export default function ReleaseManagement() {
   const [workflows, setWorkflows] = useState<Workflow[]>([])
   const [selectedWfId, setSelectedWfId] = useState<number | null>(null)
   const [selectedBranch, setSelectedBranch] = useState<string | null>(null)
+  const [thirdPartySubtabRequest, setThirdPartySubtabRequest] = useState<
+    { key: string; seq: number } | null
+  >(null)
   const handleBranchChange = useCallback(
     (branch: string | null | undefined) => setSelectedBranch(branch ?? null),
     [],
@@ -246,6 +249,10 @@ export default function ReleaseManagement() {
   const [jobStatusFilter, setJobStatusFilter] = useState('all')
   const [jobKeyword, setJobKeyword] = useState('')
   const [activeTab, setActiveTab] = useState('third-party')
+  const handleOpenThirdPartySubtab = useCallback((key: string) => {
+    setThirdPartySubtabRequest({ key, seq: Date.now() })
+    setActiveTab('third-party')
+  }, [])
   const [syncSubTab, setSyncSubTab] = useState('manual')
   const activeTabRef = useRef(activeTab)
   activeTabRef.current = activeTab
@@ -798,6 +805,7 @@ export default function ReleaseManagement() {
             onOpenAiEvaluation={() => setActiveTab('ai-evaluation')}
             onWorkflowChange={(id) => setSelectedWfId(id ?? null)}
             onBranchChange={handleBranchChange}
+            subtabRequest={thirdPartySubtabRequest}
           />
         )
         : null,
@@ -1086,6 +1094,7 @@ export default function ReleaseManagement() {
             onWorkflowChange={setSelectedWfId}
             selectedBranch={selectedBranch}
             onBranchChange={handleBranchChange}
+            onOpenSubtab={handleOpenThirdPartySubtab}
           />
         )
         : null,
@@ -1248,6 +1257,8 @@ export default function ReleaseManagement() {
     selectedWfId,
     selectedBranch,
     handleBranchChange,
+    thirdPartySubtabRequest,
+    handleOpenThirdPartySubtab,
     dateRange,
     daysBack,
     statusFilter,

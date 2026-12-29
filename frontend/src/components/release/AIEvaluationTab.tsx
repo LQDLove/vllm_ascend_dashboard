@@ -76,6 +76,38 @@ function ratioTextColor(ratio: number | null): string {
   return 'var(--status-danger)'
 }
 
+const GOVERNANCE_SUBTAB_LABELS: Record<string, string> = {
+  overview: '治理总览',
+  branch: '分支提前预检',
+  inspection: '发布件体检',
+  trend: '健康趋势',
+  governance: '基线治理',
+  'dependency-governance': '依赖治理',
+}
+
+function inferGovernanceTarget(
+  targetTab: string | undefined,
+  text: string,
+): { key: string; label: string } | null {
+  const explicit = targetTab ? String(targetTab).trim() : ''
+  if (explicit && GOVERNANCE_SUBTAB_LABELS[explicit]) {
+    return { key: explicit, label: GOVERNANCE_SUBTAB_LABELS[explicit] }
+  }
+  if (/依赖|基线|版本|CANN|组件|升级/.test(text)) {
+    return { key: 'dependency-governance', label: GOVERNANCE_SUBTAB_LABELS['dependency-governance'] }
+  }
+  if (/预检|规则|兼容|阻断|门禁/.test(text)) {
+    return { key: 'branch', label: GOVERNANCE_SUBTAB_LABELS.branch }
+  }
+  if (/镜像|体积|快照|体检/.test(text)) {
+    return { key: 'inspection', label: GOVERNANCE_SUBTAB_LABELS.inspection }
+  }
+  if (/耗时|趋势|失败|构建/.test(text)) {
+    return { key: 'trend', label: GOVERNANCE_SUBTAB_LABELS.trend }
+  }
+  return null
+}
+
 function scoreChartColor(score: number | null, p: ChartPalette): string {
   if (score === null) return p.neutral
   if (score >= 80) return p.success
@@ -492,13 +524,14 @@ function formatJsonReport(content: string | null | undefined): string {
 }
 
 function LatestEvaluationPanel({
-  evaluation, reloadKey, compact, loading = false, workflows = [],
+  evaluation, reloadKey, compact, loading = false, workflows = [], onOpenSubtab,
 }: {
   evaluation: AIEvaluation | null
   reloadKey: number
   compact?: boolean
   loading?: boolean
   workflows?: Workflow[]
+  onOpenSubtab?: (key: string) => void
 }) {
   const [detailLoading, setDetailLoading] = useState(false)
   const [detail, setDetail] = useState<AIEvaluation | null>(null)
@@ -890,22 +923,38 @@ function LatestEvaluationPanel({
                   <div className="release-inner-section__header">
                     <h3 className="release-inner-section__title">改进建议（{ev.recommendations.length}）</h3>
                   </div>
-                  {ev.recommendations.map((r, i) => (
-                    <div key={i} className="release-hairline-row">
-                      <Space>
-                        <Tag color={
-                          r.priority === 'high' ? 'error' :
-                          r.priority === 'medium' ? 'warning' : 'processing'
-                        }>
-                          {r.priority}
-                        </Tag>
-                        <Text strong>{r.title}</Text>
-                      </Space>
-                      <Paragraph style={{ marginTop: 2, marginBottom: 0, fontSize: 12, color: 'var(--text-secondary)' }}>
-                        {r.description}
-                      </Paragraph>
-                    </div>
-                  ))}
+                  {ev.recommendations.map((r, i) => {
+                    const target = inferGovernanceTarget(
+                      r.target_tab,
+                      `${r.title} ${r.description}`,
+                    )
+                    return (
+                      <div key={i} className="release-hairline-row">
+                        <Space>
+                          <Tag color={
+                            r.priority === 'high' ? 'error' :
+                            r.priority === 'medium' ? 'warning' : 'processing'
+                          }>
+                            {r.priority}
+                          </Tag>
+                          <Text strong>{r.title}</Text>
+                        </Space>
+                        <Paragraph style={{ marginTop: 2, marginBottom: 0, fontSize: 12, color: 'var(--text-secondary)' }}>
+                          {r.description}
+                        </Paragraph>
+                        {target && onOpenSubtab && (
+                          <Button
+                            size="small"
+                            type="link"
+                            style={{ paddingInline: 0, marginTop: 2 }}
+                            onClick={() => onOpenSubtab(target.key)}
+                          >
+                            前往{target.label}
+                          </Button>
+                        )}
+                      </div>
+                    )
+                  })}
                 </div>
               )}
             </div>
@@ -945,7 +994,7 @@ function LatestEvaluationPanel({
 /* ===================== 历史评估列表 ===================== */
 
 function HistoryTable({
-  workflowId, branch, evaluationType, reloadKey, workflows,
+  workflowId, branch, evaluationType, reloadKey, workflows, onOpenSubtab,
 }: {
   workflowId: number | null
   branch: string | null
@@ -953,6 +1002,7 @@ function HistoryTable({
   onEvalClick: (ev: AIEvaluationSummary) => void
   reloadKey: number
   workflows: Workflow[]
+  onOpenSubtab?: (key: string) => void
 }) {
   const [loading, setLoading] = useState(false)
   const [evaluations, setEvaluations] = useState<AIEvaluationSummary[]>([])
@@ -1439,6 +1489,7 @@ function HistoryTable({
             evaluation={viewDetail}
             reloadKey={drawerKey}
             workflows={workflows}
+            onOpenSubtab={onOpenSubtab}
             compact
           />
         )}
@@ -1566,6 +1617,7 @@ function HistoryTable({
                     evaluation={item}
                     reloadKey={0}
                     workflows={workflows}
+                    onOpenSubtab={onOpenSubtab}
                     compact
                   />
                 </div>
@@ -1587,6 +1639,7 @@ interface AIEvaluationTabProps {
   onWorkflowChange?: (id: number | null) => void
   selectedBranch?: string | null
   onBranchChange?: (branch: string | null) => void
+  onOpenSubtab?: (key: string) => void
 }
 
 interface PendingEvaluationTask {
@@ -1606,6 +1659,7 @@ export default function AIEvaluationTab({
   onWorkflowChange,
   selectedBranch,
   onBranchChange,
+  onOpenSubtab,
 }: AIEvaluationTabProps) {
   const [latest, setLatest] = useState<AIEvaluation | null>(null)
   const [latestLoading, setLatestLoading] = useState(false)
@@ -2125,6 +2179,7 @@ export default function AIEvaluationTab({
         reloadKey={reloadKey}
         loading={latestLoading}
         workflows={workflows}
+        onOpenSubtab={onOpenSubtab}
       />
 
       <Drawer
@@ -2139,6 +2194,7 @@ export default function AIEvaluationTab({
           reloadKey={0}
           loading={trendDetailLoading}
           workflows={workflows}
+          onOpenSubtab={onOpenSubtab}
           compact
         />
       </Drawer>
@@ -2151,6 +2207,7 @@ export default function AIEvaluationTab({
         onEvalClick={() => {}}
         reloadKey={reloadKey}
         workflows={workflows}
+        onOpenSubtab={onOpenSubtab}
       />
     </div>
   )
