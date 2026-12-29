@@ -27,6 +27,7 @@ import { isAxiosError } from 'axios'
 import dayjs, { type Dayjs } from 'dayjs'
 import { usePermissions } from '../hooks/usePermissions'
 import CIDateRefreshBar from '../components/CIDateRefreshBar'
+import { confirmedPrLink, isUnlocatedCodeIssue } from '../components/ciAnalysisHelpers'
 import { CIAnalysisDrawer } from '../components/CIAnalysisDrawer'
 import { RefreshButton, RefreshLayout } from './daily-pipeline/shared/DailyTableRefreshLayout'
 import { QueryFailure } from '../components/QueryFailure'
@@ -80,11 +81,6 @@ type DraftState = {
   classification: CIEvaluationVerdict
   localization: CIEvaluationVerdict
   reason: string
-}
-
-function parsePrNumber(url: string): string | null {
-  const match = /\/pull\/(\d+)/i.exec(url)
-  return match ? match[1] : null
 }
 
 function updateCachedPage(
@@ -518,36 +514,17 @@ export default function CIAgentEvaluation() {
         key: 'localization',
         width: 130,
         render: (_, row) => {
-          if (!row.has_localization) {
-            return row.pr_verdict === 'not_applicable'
-              ? <Text type="secondary">非代码改动</Text>
-              : <Text type="secondary">—</Text>
-          }
-          if (row.candidate_prs.length === 0) {
+          if (row.pr_verdict === 'not_applicable') return <Text type="secondary">不适用</Text>
+          if (!row.has_localization) return <Text type="secondary">—</Text>
+          const pr = confirmedPrLink(row.pr_verdict, row.culprit_pr_url)
+          if (pr) {
             return (
-              <Tooltip title="未定位到具体 PR，自动计为失败">
-                <Tag color="error" style={{ marginInlineEnd: 0 }}>未能定位</Tag>
-              </Tooltip>
+              <a href={pr.url} target="_blank" rel="noreferrer" title={pr.repo}>
+                #{pr.number}
+              </a>
             )
           }
-          return (
-            <Space size={4} wrap>
-              {row.candidate_prs.slice(0, 3).map((pr) => {
-                const num = parsePrNumber(pr.url)
-                return (
-                  <a
-                    key={pr.url}
-                    href={pr.url}
-                    target="_blank"
-                    rel="noreferrer"
-                    title={pr.title || pr.url}
-                  >
-                    {num ? `#${num}` : 'PR'}
-                  </a>
-                )
-              })}
-            </Space>
-          )
+          return <Text type="secondary">{row.pr_verdict === 'suspected' ? '未证实' : '证据不足'}</Text>
         },
       },
       {
@@ -556,7 +533,7 @@ export default function CIAgentEvaluation() {
         width: 86,
         align: 'center',
         render: (_, row) => {
-          if (row.has_localization && row.candidate_prs.length === 0) {
+          if (isUnlocatedCodeIssue(row)) {
             return (
               <Tooltip title="代码问题未定位到具体 PR，自动计为失败">
                 <Tag color="error" style={{ marginInlineEnd: 0 }}>未定位</Tag>

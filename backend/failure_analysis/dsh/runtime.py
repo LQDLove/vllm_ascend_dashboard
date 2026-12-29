@@ -32,6 +32,8 @@ HARNESS_PACKAGE_CACHE = "PKG_NATIVE_CACHE_PATH"
 REQUEST_TIMEOUT_SECONDS = 60
 DSH_DIR = Path(__file__).resolve().parent
 CI_DSH_PATCH_FILE = DSH_DIR / "ci_dsh.patch.yml"
+CI_SKILLS_DIR = DSH_DIR / "skills"
+CI_REGRESSION_SKILL = "locate-nightly-regression"
 
 
 class CIHarnessError(RuntimeError):
@@ -50,6 +52,10 @@ class CIAnalysisContext:
     case_name: str = ""
     branch: str = ""
     hardware: str = ""
+    failure_attempt: int | None = None
+    success_attempt: int | None = None
+    # Local receipts only. Do not serialize them into the prompt, trace or the next session.
+    receipts: list[dict[str, Any]] = field(default_factory=list, repr=False, compare=False)
 
     def to_json(self) -> str:
         return json.dumps(
@@ -64,6 +70,8 @@ class CIAnalysisContext:
                 "case_name": self.case_name,
                 "branch": self.branch,
                 "hardware": self.hardware,
+                "failure_attempt": self.failure_attempt,
+                "success_attempt": self.success_attempt,
             },
             ensure_ascii=False,
         )
@@ -109,6 +117,8 @@ def _describe_ci_tool(name: str, arguments: Any) -> str:
         except ValueError:
             arguments = {}
     args = arguments if isinstance(arguments, dict) else {}
+    if name == "skill":
+        return "读取 Nightly 回归归因规则"
     if name.endswith("get_ci_job_context"):
         return "成功基线 Job" if args.get("target") == "success" else "失败 Job"
     if name.endswith("search_ci_job_log"):
@@ -148,6 +158,8 @@ def _describe_ci_tool(name: str, arguments: Any) -> str:
         path = str(args.get("path") or "").strip()
         ref = str(args.get("ref") or "").strip()
         extra = path or (ref[:12] if ref else "")
+        if op == "compare":
+            extra += f" · 起始页 {args.get('page') or 1} · 偏移 {args.get('offset') or 0}"
         return f"{label} · {extra}" if extra else label
     return ""
 
@@ -200,6 +212,13 @@ def _run_dsh_session_sync(
 
     with TemporaryDirectory(prefix="ci-dsh-") as tmp_dir:
         tmp_path = Path(tmp_dir)
+        is_nightly = isinstance(context, CIAnalysisContext) and (patch_file is None or patch_file == CI_DSH_PATCH_FILE)
+        evidence_file = tmp_path / "ci-evidence.jsonl"
+        if is_nightly:
+            context.receipts.clear()
+            if not (CI_SKILLS_DIR / CI_REGRESSION_SKILL / "SKILL.md").is_file():
+                raise CIHarnessError("缺少 Nightly 回归归因技能，无法启动分析")
+            evidence_file.touch(mode=0o600)
         model_patch = tmp_path / "ci-model.yml"
         adapter = {
             "api": api,
@@ -216,6 +235,9 @@ def _run_dsh_session_sync(
         )
 
         env = dict(os.environ)
+        if is_nightly:
+            env["CI_DSH_SKILLS_DIR"] = str(CI_SKILLS_DIR)
+            env["CI_DSH_EVIDENCE_FILE"] = str(evidence_file)
         env.update(
             {
                 "CI_MODEL_API_KEY": decrypt_api_key(encrypted_key),
@@ -352,6 +374,16 @@ def _run_dsh_session_sync(
                 harness.close()
             except Exception:  # noqa: BLE001
                 pass
+        if is_nightly:
+            try:
+                with evidence_file.open(encoding="utf-8") as receipts:
+                    for line in receipts:
+                        record = json.loads(line)
+                        if isinstance(record, dict):
+                            context.receipts.append(record)
+            except (OSError, ValueError):
+                context.receipts.clear()
+                logger.warning("CI evidence receipts unavailable; withholding PR attribution")
 
     step_count = sum(1 for item in events if item.get("kind") == "step/start")
     return content, max(1, step_count)

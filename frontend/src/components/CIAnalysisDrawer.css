@@ -267,37 +267,6 @@
   color: var(--text-primary);
 }
 
-.ci-point-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.ci-point-list.is-tight {
-  gap: 5px;
-}
-
-.ci-point-list > li {
-  position: relative;
-  padding-left: 14px;
-  color: var(--text-secondary);
-  overflow-wrap: anywhere;
-}
-
-.ci-point-list > li::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 9px;
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--brand-600);
-}
-
 .ci-analysis-point-label {
   color: var(--text-primary);
   font-weight: 600;
@@ -319,7 +288,7 @@
   color: var(--status-danger);
 }
 
-/* 疑似 PR 卡片 */
+/* 未证实的排查线索 */
 .ci-pr-card-list {
   display: flex;
   flex-direction: column;
@@ -330,10 +299,13 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 12px 14px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 10px;
-  background: var(--surface-subtle);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ci-pr-card + .ci-pr-card {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 10px;
 }
 
 .ci-pr-card-header {
@@ -351,45 +323,8 @@
   line-height: 1.5;
 }
 
-.ci-pr-kv {
-  margin: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.ci-pr-kv-row {
-  display: grid;
-  grid-template-columns: 60px minmax(0, 1fr);
-  align-items: baseline;
-  gap: 8px;
-  font-size: 12.5px;
-}
-
-.ci-pr-kv-row dt {
-  color: var(--text-tertiary);
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.ci-pr-kv-row dd {
-  margin: 0;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
 .ci-pr-caveat {
   color: var(--status-warning);
-}
-
-.ci-inner-collapse .ant-collapse-header {
-  padding: 4px 0 !important;
-  font-size: 12px;
-  color: var(--brand-600) !important;
-}
-
-.ci-inner-collapse .ant-collapse-content-box {
-  padding: 4px 0 0 !important;
 }
 
 /* 处理建议编号列表 */

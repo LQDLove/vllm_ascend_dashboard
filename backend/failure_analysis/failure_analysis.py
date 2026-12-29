@@ -16,6 +16,7 @@ import httpx
 from sqlalchemy import and_, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from failure_analysis.ci_baseline_repository import previous_nightly_success
 from failure_analysis.dsh import (
     CIAnalysisContext,
     build_ci_dsh_prompt,
@@ -37,6 +38,7 @@ from infrastructure.persistence.models import (
     JobFailureAnalysis,
     ProjectDashboardConfig,
 )
+from infrastructure.persistence.run_attempts import extract_run_attempt
 from infrastructure.storage.artifact_lifecycle import release_artifacts_after_analysis
 from infrastructure.storage.failure_analysis_file_store import FailureAnalysisFileStore
 from services.ci_agent_config import resolve_ci_agent_runtime_config, run_ci_dsh_analysis
@@ -345,21 +347,7 @@ class FailureAnalysisService:
             or f"https://github.com/{repository}/actions/runs/{job.run_id}/job/{job.job_id}"
         )
 
-        prev_filters = [
-            CIJob.workflow_name == job.workflow_name,
-            CIJob.job_name == job.job_name,
-            CIJob.conclusion == "success",
-            CIJob.job_id != job.job_id,
-        ]
-        if job.started_at is not None:
-            prev_filters.append(CIJob.started_at < job.started_at)
-        prev_stmt = (
-            select(CIJob)
-            .where(and_(*prev_filters))
-            .order_by(desc(CIJob.started_at), desc(CIJob.id))
-            .limit(1)
-        )
-        prev_job = (await db.execute(prev_stmt)).scalar_one_or_none()
+        prev_job = await previous_nightly_success(db, job, ci_result, repository)
         success_url = ""
         if prev_job is not None:
             success_url = (
@@ -371,13 +359,15 @@ class FailureAnalysisService:
             repository=repository,
             failure_run_id=job.run_id,
             failure_job_id=job.job_id,
+            failure_attempt=extract_run_attempt(job.data),
             failure_url=failure_url,
             success_run_id=prev_job.run_id if prev_job else None,
             success_job_id=prev_job.job_id if prev_job else None,
+            success_attempt=extract_run_attempt(prev_job.data) if prev_job else None,
             success_url=success_url,
             case_name=_extract_case_name_from_job(job.job_name) or "",
             branch=(ci_result.branch if ci_result and ci_result.branch else ""),
-            hardware=job.hardware or "",
+            hardware=job.hardware or (ci_result.hardware if ci_result else None) or "",
         )
 
     @release_artifacts_after_analysis
