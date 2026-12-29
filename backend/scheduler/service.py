@@ -565,6 +565,19 @@ class DataSyncScheduler:
         except Exception as e:
             logger.error(f"Failed to add contributor incremental sync job: {e}")
 
+        # 每秒回收一次过期租约，避免部署/重启后的任务永久停在 running/cancelling。
+        try:
+            self.scheduler.add_job(
+                self._recover_stale_contributor_syncs_job,
+                trigger=IntervalTrigger(seconds=30),
+                id="contributor_sync_recovery",
+                name="Contributor Sync Lease Recovery",
+                replace_existing=True,
+            )
+            logger.info("Contributor sync lease recovery scheduled every 30 seconds")
+        except Exception as e:
+            logger.error(f"Failed to add contributor sync recovery job: {e}")
+
         # Monthly auto weight evaluation — 1st of each month at 03:00
         try:
             self.scheduler.add_job(
@@ -1996,6 +2009,18 @@ class DataSyncScheduler:
             logger.info("Scheduled incremental sync triggered, record_id=%s", resp.record_id)
         except Exception as e:
             logger.error("Scheduled contributor incremental sync failed: %s", e, exc_info=True)
+
+    @staticmethod
+    async def _recover_stale_contributor_syncs_job():
+        """周期回收部署/重启后失去执行进程的同步记录。"""
+        from contributor_board.service import ContributorBoardService
+        from infrastructure.db.base import SessionLocal as AsyncSessionLocal
+
+        try:
+            async with AsyncSessionLocal() as db:
+                await ContributorBoardService()._recover_stale_syncs(db)
+        except Exception as e:
+            logger.warning("Recover stale contributor syncs failed: %s", e)
 
     @staticmethod
     async def _auto_evaluate_weights_job():

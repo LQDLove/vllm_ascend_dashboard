@@ -8,9 +8,11 @@ from infrastructure.core.github_audit import CredentialSource
 from infrastructure.core.security import decrypt_api_key
 
 GITHUB_TOKEN_KEY = "GITHUB_TOKEN"
+GITHUB_TOKEN_POOL_KEY = "GITHUB_TOKEN_POOL"
 
 _CREDENTIAL_ENV_NAMES = {
     "GH_TOKEN", "GH_ENTERPRISE_TOKEN", GITHUB_TOKEN_KEY, "GITHUB_ENTERPRISE_TOKEN",
+    GITHUB_TOKEN_POOL_KEY,
     "GITHUB_PERSONAL_ACCESS_TOKEN", "GITHUB_ACCESS_TOKEN", "GITHUB_API_TOKEN",
     "GITHUB_ACTIONS_REPORT_TOKEN",
 }
@@ -48,7 +50,32 @@ def global_github_credential(
 
 
 def global_github_configured(*, prefer_environment: bool = False) -> bool:
-    return bool(global_github_credential(prefer_environment=prefer_environment))
+    return bool(global_github_credentials(prefer_environment=prefer_environment))
+
+
+def global_github_credentials(
+    candidate: str | None = None, *, prefer_environment: bool = False,
+) -> list[GitHubCredential]:
+    """返回可用 GitHub 凭据列表。
+
+    优先使用 ``GITHUB_TOKEN_POOL``（逗号分隔的多个 Token），为空时回退到
+    单 Token。Token 只在运行时从环境或私有配置读取，不写入仓库。
+    """
+    if candidate is not None:
+        return [global_github_credential(candidate)]
+    raw = os.getenv(GITHUB_TOKEN_POOL_KEY, "") if prefer_environment else ""
+    if not raw:
+        raw = os.getenv(GITHUB_TOKEN_POOL_KEY, "") or getattr(settings, "GITHUB_TOKEN_POOL", "")
+    tokens: list[str] = []
+    seen: set[str] = set()
+    for item in raw.replace("\n", ",").split(","):
+        value = item.strip()
+        if value and value not in seen:
+            seen.add(value)
+            tokens.append(value)
+    if tokens:
+        return [GitHubCredential("global", value) for value in tokens]
+    return [global_github_credential(None, prefer_environment=prefer_environment)]
 
 
 def daily_github_credential(

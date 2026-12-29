@@ -5,6 +5,7 @@ GitHub API 客户端
 import asyncio
 import base64
 import logging
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -12,9 +13,23 @@ import httpx
 
 from infrastructure.clients.github_http import GITHUB_API_URL, GitHubAsyncClient
 from infrastructure.core.config import settings
-from infrastructure.core.github_credentials import GitHubCredential, global_github_credential
+from infrastructure.core.github_credentials import (
+    GitHubCredential,
+    global_github_credential,
+    global_github_credentials,
+)
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class _TokenState:
+    credential: GitHubCredential
+    client: GitHubAsyncClient
+    remaining: int = 5000
+    reset: datetime | None = None
+    wait_loops: int = 0
+    disabled: bool = False
 
 
 class GitHubAPIError(Exception):
@@ -70,15 +85,22 @@ class GitHubClient:
             owner: GitHub 组织名
             repo: 仓库名
         """
-        self._credential = credential if credential is not None else global_github_credential(token)
+        if credential is not None:
+            credentials = [credential]
+        elif token:
+            credentials = [global_github_credential(token)]
+        else:
+            credentials = global_github_credentials()
+        self._states = [
+            _TokenState(credential=item, client=self._create_http_client(item))
+            for item in credentials
+        ]
+        self._rr_index = 0
+        self._credential = self._states[0].credential
         self.owner = owner or settings.GITHUB_OWNER or "vllm-project"
         self.repo = repo or settings.GITHUB_REPO or "vllm-ascend"
 
-        # 速率限制状态
-        self.rate_limit_remaining = 5000
-        self.rate_limit_reset: datetime | None = None
-        # 限流等待计数：累计"续等重置窗口"次数，达到 RATE_LIMIT_WAIT_LOOPS 即优雅放弃
-        self.rate_wait_loops = 0
+        # 池内每个 Token 独立记录剩余额度和重置时间。
         # 可选取消检查回调：限流等待期间周期性调用，支持用户在长等待中取消任务
         self.cancel_check_func = None
         # 可选进度提示回调：限流等待期间向同步记录写入“正在等待配额”
@@ -86,7 +108,7 @@ class GitHubClient:
 
         # 创建 HTTP 客户端
         self._anonymous_fallback_done = False
-        self.client = self._create_http_client()
+        self.client = self._states[0].client
 
         logger.info(f"GitHubClient initialized for {self.owner}/{self.repo}")
 
@@ -95,10 +117,11 @@ class GitHubClient:
         """当前客户端是否携带可用的 GitHub 凭据。"""
         return bool(self._credential)
 
-    def _create_http_client(self) -> httpx.AsyncClient:
+    def _create_http_client(self, credential: GitHubCredential | None = None) -> httpx.AsyncClient:
+        active_credential = credential or self._credential
         return GitHubAsyncClient(
             audit_source="github_client",
-            credential=self._credential,
+            credential=active_credential,
             base_url=self.BASE_URL,
             headers=self._get_headers(),
             timeout=httpx.Timeout(30.0, connect=10.0, read=60.0, write=30.0),
@@ -117,16 +140,20 @@ class GitHubClient:
             self.repo,
         )
         self._anonymous_fallback_done = True
-        self._credential = global_github_credential("")
-        # 401 响应可能带有 X-RateLimit-Remaining: 0，重置状态避免匿名请求继续等待。
-        self.rate_limit_remaining = 60
-        self.rate_limit_reset = None
-        self.rate_wait_loops = 0
-        try:
-            await self.client.aclose()
-        except Exception:
-            pass
-        self.client = self._create_http_client()
+        anonymous = global_github_credential("")
+        for state in self._states:
+            try:
+                await state.client.aclose()
+            except Exception:
+                pass
+        self._credential = anonymous
+        self._states = [_TokenState(
+            credential=anonymous,
+            client=self._create_http_client(anonymous),
+            remaining=60,
+        )]
+        self._rr_index = 0
+        self.client = self._states[0].client
         return True
 
     def _get_headers(self) -> dict[str, str]:
@@ -147,6 +174,41 @@ class GitHubClient:
             raise
         except Exception:
             pass
+
+    async def _pick_state(self) -> _TokenState:
+        """按轮询顺序选择可用 Token，优先避开额度耗尽的 Token。"""
+        now = datetime.now(UTC)
+        total = len(self._states)
+        for offset in range(total):
+            index = (self._rr_index + offset) % total
+            state = self._states[index]
+            if state.disabled:
+                continue
+            if state.remaining < self.RATE_LIMIT_THRESHOLD:
+                if state.reset is not None and now < state.reset:
+                    continue
+                state.remaining = 5000
+                state.reset = None
+            self._rr_index = (index + 1) % total
+            return state
+
+        waiting = [
+            state for state in self._states
+            if not state.disabled and state.reset is not None
+        ]
+        if waiting:
+            state = min(waiting, key=lambda item: item.reset)
+            self._rr_index = (self._states.index(state) + 1) % total
+            return state
+
+        if any(not state.disabled for state in self._states):
+            # 所有 Token 均处于低额度但尚未给出 reset，允许从第一个继续尝试。
+            for state in self._states:
+                if not state.disabled:
+                    state.remaining = 5000
+                    state.reset = None
+                    return state
+        raise GitHubAuthenticationError("GitHub Token 池中没有可用凭据")
 
     async def _request(
         self,
@@ -177,20 +239,20 @@ class GitHubClient:
         while retry_count < self.MAX_RETRIES:
             try:
                 await self._raise_if_cancelled()
+                state = await self._pick_state()
                 # 检查速率限制（在每次请求前）：未触顶则等待到复位再发
-                if self.rate_limit_remaining < self.RATE_LIMIT_THRESHOLD:
-                    if self.rate_limit_reset and datetime.now(UTC) < self.rate_limit_reset:
-                        if not await self._wait_for_rate_limit_reset():
+                if state.remaining < self.RATE_LIMIT_THRESHOLD:
+                    if state.reset and datetime.now(UTC) < state.reset:
+                        if not await self._wait_for_rate_limit_reset(state):
                             raise GitHubRateLimitError(
-                                f"GitHub API rate limit exceeded. Resets at {self.rate_limit_reset}"
+                                f"GitHub API rate limit exceeded. Resets at {state.reset}"
                             )
                     else:
                         # rate_limit_reset 已过期，重置计数器允许请求继续
-                        logger.info(f"Rate limit reset time has passed, resetting rate_limit_remaining from {self.rate_limit_remaining} to 5000")
-                        self.rate_limit_remaining = 5000
-                        self.rate_limit_reset = None
+                        state.remaining = 5000
+                        state.reset = None
 
-                response = await self.client.request(
+                response = await state.client.request(
                     method=method,
                     url=url,
                     params=params,
@@ -198,34 +260,42 @@ class GitHubClient:
                 )
 
                 # 更新速率限制信息
-                self._update_rate_limit(response)
+                self._update_rate_limit(response, state)
 
                 # 处理响应 - 速率限制检查
                 if response.status_code == 403:
                     # 检查是否是速率限制
                     remaining = response.headers.get("X-RateLimit-Remaining")
-                    if remaining == "0":
-                        if not self._credential:
+                    retry_after = response.headers.get("Retry-After")
+                    if remaining == "0" or retry_after:
+                        if not state.credential:
                             # 匿名访问不等待重置，避免本地开发请求长时间挂起。
                             raise GitHubRateLimitError(
                                 "GitHub anonymous API rate limit exceeded; "
                                 "please configure a valid GITHUB_TOKEN"
                             )
-                        # 触顶：等待到复位后重试本次请求
                         if response.headers.get("X-RateLimit-Reset"):
-                            self.rate_limit_reset = datetime.fromtimestamp(
+                            state.reset = datetime.fromtimestamp(
                                 int(response.headers["X-RateLimit-Reset"]), tz=UTC
                             )
-                        if not await self._wait_for_rate_limit_reset():
-                            raise GitHubRateLimitError(
-                                f"GitHub API rate limit exceeded. Resets at {self.rate_limit_reset}"
-                            )
-                        # 403 限流触顶后：等待复位并重新发送本次请求
-                        # 重试计数不计增加，避免占用 MAX_RETRIES 配额
+                        elif retry_after:
+                            try:
+                                state.reset = datetime.now(UTC) + timedelta(
+                                    seconds=max(1, int(retry_after))
+                                )
+                            except ValueError:
+                                state.reset = datetime.now(UTC) + timedelta(minutes=1)
+                        state.remaining = 0
+                        # 先切换到池内其他 Token；全部耗尽时下一轮再等待 reset。
                         retry_count = max(0, retry_count - 1)
                         continue
 
                 if response.status_code == httpx.codes.UNAUTHORIZED:
+                    state.disabled = True
+                    if any(not item.disabled for item in self._states):
+                        logger.warning("GitHub Token 失效，切换到池内其他 Token")
+                        retry_count = max(0, retry_count - 1)
+                        continue
                     if await self._fallback_to_anonymous():
                         retry_count += 1
                         continue
@@ -273,7 +343,7 @@ class GitHubClient:
             error_msg += f": {last_error}"
         raise GitHubAPIError(error_msg)
 
-    async def _wait_for_rate_limit_reset(self) -> bool:
+    async def _wait_for_rate_limit_reset(self, state: _TokenState) -> bool:
         """
         遇到 / 预判速率限制时，等待到 X-RateLimit-Reset 再继续。
 
@@ -286,13 +356,13 @@ class GitHubClient:
                   GitHubRateLimitError 让上层优雅停止（保留部分数据，避免反复 sleep）
         """
         now = datetime.now(UTC)
-        if self.rate_limit_reset is None or now >= self.rate_limit_reset:
+        if state.reset is None or now >= state.reset:
             # 已无需等待
-            self.rate_limit_remaining = 5000
-            self.rate_limit_reset = None
+            state.remaining = 5000
+            state.reset = None
             return True
 
-        if self.rate_wait_loops >= self.RATE_LIMIT_WAIT_LOOPS:
+        if state.wait_loops >= self.RATE_LIMIT_WAIT_LOOPS:
             # 已累计等待过多窗口，放弃以避免长时间挂起
             logger.warning(
                 "Rate limit wait exceeded %d windows; giving up gracefully",
@@ -300,20 +370,20 @@ class GitHubClient:
             )
             return False
 
-        wait_secs = (self.rate_limit_reset - now).total_seconds()
+        wait_secs = (state.reset - now).total_seconds()
         # 单次等待夹在 (0, RATE_LIMIT_MAX_WAIT_PER_LOOP]，避免异常 reset 时间导致死等
         wait_secs = max(1.0, min(wait_secs, self.RATE_LIMIT_MAX_WAIT_PER_LOOP))
         logger.info(
             "GitHub rate limit hit; waiting %.1fs until %s then retrying "
             "(wait window %d/%d)",
-            wait_secs, self.rate_limit_reset.isoformat(),
-            self.rate_wait_loops + 1, self.RATE_LIMIT_WAIT_LOOPS,
+            wait_secs, state.reset.isoformat(),
+            state.wait_loops + 1, self.RATE_LIMIT_WAIT_LOOPS,
         )
-        self.rate_wait_loops += 1
+        state.wait_loops += 1
         if self.wait_callback is not None:
             try:
                 await self.wait_callback(
-                    f"GitHub API 限流，等待至 {self.rate_limit_reset.strftime('%Y-%m-%d %H:%M:%S UTC')}"
+                    f"GitHub API 限流，等待至 {state.reset.strftime('%Y-%m-%d %H:%M:%S UTC')}"
                 )
             except Exception:
                 pass
@@ -332,21 +402,21 @@ class GitHubClient:
             remaining -= step
 
         # 等待结束：重置配额，允许后续请求
-        self.rate_limit_remaining = 5000
-        self.rate_limit_reset = None
+        state.remaining = 5000
+        state.reset = None
         return True
 
-    def _update_rate_limit(self, response: httpx.Response) -> None:
+    def _update_rate_limit(self, response: httpx.Response, state: _TokenState) -> None:
         """更新速率限制信息"""
         remaining = response.headers.get("X-RateLimit-Remaining")
         reset_timestamp = response.headers.get("X-RateLimit-Reset")
 
         if remaining:
-            self.rate_limit_remaining = int(remaining)
-            logger.debug(f"GitHub API rate limit remaining: {self.rate_limit_remaining}")
+            state.remaining = int(remaining)
+            logger.debug(f"GitHub API rate limit remaining: {state.remaining}")
 
         if reset_timestamp:
-            self.rate_limit_reset = datetime.fromtimestamp(
+            state.reset = datetime.fromtimestamp(
                 int(reset_timestamp), tz=UTC
             )
 
@@ -720,7 +790,12 @@ class GitHubClient:
 
     async def close(self) -> None:
         """关闭 HTTP 客户端"""
-        await self.client.aclose()
+        closed: set[int] = set()
+        for state in self._states:
+            if id(state.client) in closed:
+                continue
+            closed.add(id(state.client))
+            await state.client.aclose()
         logger.info("GitHubClient closed")
 
     async def search_issues(self, query: str, per_page: int = 100, sort: str | None = None, order: str = "desc") -> dict[str, Any]:
