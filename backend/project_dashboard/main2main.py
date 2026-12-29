@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from infrastructure.persistence.models import Main2MainUpgrade, ProjectDashboardConfig
+from project_dashboard.main2main_history import subject_pr
 
 SNAPSHOT_KEY = "main2main_upgrades"
 
@@ -21,6 +22,15 @@ async def get_snapshot(db: AsyncSession) -> ProjectDashboardConfig | None:
     return await db.scalar(
         select(ProjectDashboardConfig).where(ProjectDashboardConfig.config_key == SNAPSHOT_KEY)
     )
+
+
+def _upstream_fields(info: dict[str, str]) -> dict[str, str | int | None]:
+    title = info.get("title") or None
+    return {
+        "upstream_sha": info.get("sha"),
+        "upstream_title": title,
+        "upstream_pr_number": subject_pr(title) if title else None,
+    }
 
 
 async def read_upgrades(db: AsyncSession) -> dict[str, Any]:
@@ -43,6 +53,8 @@ async def read_upgrades(db: AsyncSession) -> dict[str, Any]:
                 "is_rollback": row.kind == "tag" and Version(row.to_ref) < Version(row.from_ref),
                 "merge_sha": row.merge_sha,
                 "pr_number": row.pr_number,
+                "pr_title": state.get("pr_titles", {}).get(row.merge_sha),
+                **_upstream_fields(state.get("upstream", {}).get(row.to_ref, {})),
                 "author": row.author,
                 "merged_at": iso_time(row.merged_at),
                 "from_ref": row.from_ref,

@@ -1,25 +1,28 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import {
-  Alert, Button, DatePicker, Empty, Input, Segmented, Table, Tag, Tooltip, Typography,
-} from 'antd'
-import type { TableColumnsType } from 'antd'
+import { Alert, Button, Empty, Tag, Typography } from 'antd'
 import {
   BranchesOutlined, CheckCircleOutlined, ClockCircleOutlined, CopyOutlined,
-  InfoCircleOutlined, ReloadOutlined, SearchOutlined, SwapOutlined, TagOutlined,
+  LineChartOutlined, ReloadOutlined, TableOutlined, TagOutlined,
 } from '@ant-design/icons'
 import { LoadingState } from '../components/LoadingFeedback'
 import { QueryFailure } from '../components/QueryFailure'
 import { getUpgrades, type UpgradeKind, type UpgradeRecord, type UpgradeTrack } from '../services/main2main'
-import { commitLag, compareUrl, elapsed, historySummary, matchUpgrade, refUrl } from '../utils/main2main'
+import {
+  baselineInterval, commitLag, compareUrl, elapsed, guideDays, historyDates, levels, matchUpgrade,
+  pullUrl, recentDates, refUrl, tierCounts, timedUpgrade, type TimedUpgrade,
+} from '../utils/main2main'
+import Main2MainTrend from './Main2MainTrend'
 import { formatTimezone } from '../utils/timezone'
 import './Main2MainUpgrades.css'
 
 const labels = { commit: 'Commit 升级', tag: 'Tag 升级' }
 const kinds = ['commit', 'tag'] as const
 
-function Version({ kind, value, time }: { kind: UpgradeKind; value: string; time: string | null }) {
+function Version({ kind, value, time, compact = false }: {
+  kind: UpgradeKind; value: string; time: string | null; compact?: boolean
+}) {
   const commit = kind === 'commit'
   return (
     <div className="m2m-version">
@@ -27,13 +30,13 @@ function Version({ kind, value, time }: { kind: UpgradeKind; value: string; time
         <a href={refUrl(kind, value, time)} title={value} target="_blank" rel="noreferrer">
           {commit ? value.slice(0, 8) : value}
         </a>
-        {commit && (
+        {commit && !compact && (
           <Typography.Text copyable={{ text: value, icon: <CopyOutlined />, tooltips: ['复制完整 SHA', '已复制'] }} />
         )}
       </div>
       {time ? (
-        <time className="m2m-time" dateTime={time} title={commit ? '上游提交时间' : '上游 Release 发布时间'}>
-          {formatTimezone(time)}
+        <time className="m2m-time" dateTime={time} title={compact ? formatTimezone(time) : commit ? '上游提交时间' : '上游 Release 发布时间'}>
+          {formatTimezone(time, compact ? 'MM/DD HH:mm' : undefined)}
         </time>
       ) : <span className="m2m-time">{commit ? '暂无提交时间' : '暂无 Release 发布时间'}</span>}
     </div>
@@ -42,7 +45,7 @@ function Version({ kind, value, time }: { kind: UpgradeKind; value: string; time
 
 function PullRequest({ row }: { row: UpgradeRecord }) {
   return (
-    <a href={`https://github.com/vllm-project/vllm-ascend/pull/${row.pr_number}`} target="_blank" rel="noreferrer">
+    <a href={pullUrl(row)} title={row.pr_title || undefined} target="_blank" rel="noreferrer">
       #{row.pr_number}
     </a>
   )
@@ -97,63 +100,232 @@ function Summary({ kind, track, history }: {
   )
 }
 
-function History({ kind, rows }: { kind: UpgradeKind; rows: UpgradeRecord[] }) {
+const pageSize = 5
+const limits = ['不足 24h', '24h 至不足 48h', '48h 至不足 96h', '96h 及以上']
+
+function Distribution({ rows, total, rollbacks, onTier }: {
+  rows: TimedUpgrade[]; total: number; rollbacks: number; onTier: (tier: number) => void
+}) {
+  const counts = tierCounts(rows)
+  const excluded = total - rows.length - rollbacks
+  const percent = (n: number) => rows.length ? `${(100 * n / rows.length).toFixed(1)}%` : '—'
+  return (
+    <section className="m2m-panel m2m-distribution">
+      <div className="m2m-between">
+        <h3>适配耗时分布</h3>
+        <span className="m2m-muted">
+          {rows.length} 次有效升级
+          {rollbacks > 0 && ` · 回退 ${rollbacks} 次`}
+          {excluded > 0 && ` · 时间缺失或提前合入 ${excluded} 次`}
+        </span>
+      </div>
+      <div className="m2m-bar" aria-hidden="true">
+        {counts.map((n, i) => n > 0 && (
+          <span key={i} style={{ flex: n, background: `var(--m2m-c${i})` }} />
+        ))}
+      </div>
+      <div className="m2m-metrics">
+        {levels.map((label, i) => (
+          <button type="button" key={label} disabled={!counts[i]} onClick={() => onTier(i)}
+            aria-label={`查看 ${label} 的 ${counts[i]} 条明细，${percent(counts[i])}，${limits[i]}`}>
+            <b><i style={{ background: `var(--m2m-c${i})` }} />{label}</b>
+            <span className="m2m-value"><strong>{percent(counts[i])}</strong>{counts[i]} 次</span>
+            <span>{limits[i]}</span>
+          </button>
+        ))}
+      </div>
+      <div className="m2m-rates">
+        <span>累计达成率</span>
+        {guideDays.map((days, i) => {
+          const n = counts.slice(0, i + 1).reduce((a, b) => a + b, 0)
+          return <span key={days}>{levels[i]} <b>{percent(n)}</b>{rows.length > 0 && `（${n}/${rows.length}）`}</span>
+        })}
+      </div>
+    </section>
+  )
+}
+
+function HistoryTable({ rows, tier, page, onPage, onLocate, onClear }: {
+  rows: UpgradeRecord[]; tier: number | null; page: number; onPage: (page: number) => void
+  onLocate: (sha: string) => void; onClear: () => void
+}) {
+  const pages = Math.ceil(rows.length / pageSize)
+  const current = Math.min(page, Math.max(0, pages - 1))
+  const visible = rows.slice(current * pageSize, (current + 1) * pageSize)
+  return (
+    <section className="m2m-panel m2m-history">
+      <div className="m2m-between">
+        <div className="m2m-group">
+          <h3>历史合入记录</h3><span className="m2m-muted">{rows.length} 条</span>
+          {tier !== null && <button type="button" onClick={onClear} aria-label="清除档位筛选">{levels[tier]} ×</button>}
+        </div>
+        {visible.some(timedUpgrade) && <span className="m2m-muted">点击档位可在图中定位</span>}
+      </div>
+      <div className="m2m-scroll">
+        <table aria-label="历史合入记录">
+          <thead>
+            <tr>
+              <th>PR / 作者</th><th>适配起点</th><th title="起止版本的上游时间差">基线间隔</th>
+              <th>适配终点</th><th>合入时间</th><th title="合入时间减去适配终点的上游时间">适配耗时</th><th>达成档位</th>
+            </tr>
+          </thead>
+          <tbody>
+            {visible.map(row => {
+              const timed = timedUpgrade(row)
+              const level = timed && levels[timed.tier]
+              return (
+                <tr key={row.merge_sha} data-pr={row.pr_number}>
+                  <td><PullRequest row={row} /><div className="m2m-muted">{row.author}</div></td>
+                  <td data-label="适配起点"><Version kind={row.kind} value={row.from_ref} time={row.from_time} compact /></td>
+                  <td data-label="基线间隔">
+                    <div>{baselineInterval(row)}</div>
+                    <a href={compareUrl(row.from_ref, row.to_ref)} target="_blank" rel="noreferrer"
+                      aria-label={`对比 ${row.from_ref} 与 ${row.to_ref}`}>Diff ↗</a>
+                  </td>
+                  <td data-label="适配终点"><Version kind={row.kind} value={row.to_ref} time={row.to_time} compact /></td>
+                  <td data-label="合入时间">
+                    <time dateTime={row.merged_at}>{formatTimezone(row.merged_at, 'YYYY-MM-DD')}<br />
+                      {formatTimezone(row.merged_at, 'HH:mm:ss')}</time>
+                  </td>
+                  <td data-label="适配耗时"><strong>{elapsed(row)}</strong></td>
+                  <td>{level ? (
+                    <button type="button" className="m2m-pill" data-level={level}
+                      aria-label={`在图中定位 #${row.pr_number}，${level}`} onClick={() => onLocate(row.merge_sha)}>
+                      {level === '0Day' && <span aria-hidden="true">★</span>}{level}
+                    </button>
+                  ) : <span className="m2m-muted">{row.is_rollback ? '回退' : '未计入'}</span>}</td>
+                </tr>
+              )
+            })}
+            {!rows.length && <tr><td className="m2m-empty" colSpan={7}>暂无匹配的合入记录</td></tr>}
+          </tbody>
+        </table>
+      </div>
+      <div className="m2m-between">
+        <span className="m2m-muted">北京时间 · 每页 {pageSize} 条</span>
+        <div className="m2m-group">
+          <button type="button" disabled={!current} onClick={() => onPage(current - 1)}>上一页</button>
+          <span>{pages ? current + 1 : 0} / {pages}</span>
+          <button type="button" disabled={current + 1 >= pages} onClick={() => onPage(current + 1)}>下一页</button>
+        </div>
+      </div>
+    </section>
+  )
+}
+
+function History({ rows, syncedAt, complete }: { rows: UpgradeRecord[]; syncedAt: string; complete: boolean }) {
+  const [params, setParams] = useSearchParams()
+  const kind = params.get('type') === 'tag' ? 'tag' : 'commit'
+  const [table, setTable] = useState(false)
+  const [period, setPeriod] = useState('30')
+  const [custom, setCustom] = useState(() => recentDates(syncedAt, 30))
   const [search, setSearch] = useState('')
-  const [dates, setDates] = useState<string[]>([])
-  const [page, setPage] = useState(1)
-  const filtered = rows.filter(row => matchUpgrade(row, search, dates))
-  const columns: TableColumnsType<UpgradeRecord> = [
-    { title: 'PR', key: 'pr', width: 88, render: (_, row) => (
-      <>
-        <PullRequest row={row} />
-        {row.is_rollback && <div><Tag color="orange" title="回退不计入升级次数和适配耗时">回退</Tag></div>}
-      </>
-    ) },
-    { title: '适配起点', key: 'from', width: 182, render: (_, row) =>
-      <Version kind={kind} value={row.from_ref} time={row.from_time} /> },
-    { title: '对比', key: 'compare', width: 54, align: 'center', render: (_, row) => (
-      <Tooltip title="查看上游代码差异">
-        <a href={compareUrl(row.from_ref, row.to_ref)} target="_blank" rel="noreferrer"
-          aria-label={`对比 ${row.from_ref} 与 ${row.to_ref}`}><SwapOutlined /></a>
-      </Tooltip>
-    ) },
-    { title: '适配终点', key: 'to', width: 182, render: (_, row) =>
-      <Version kind={kind} value={row.to_ref} time={row.to_time} /> },
-    { title: '作者', dataIndex: 'author', width: 127, ellipsis: true },
-    { title: '合入时间', dataIndex: 'merged_at', width: 182, render: value =>
-      <time dateTime={value}>{formatTimezone(value)}</time> },
-    { title: (
-      <Tooltip title={`Ascend PR 合入时间减去适配终点的上游${kind === 'commit' ? '提交' : '正式发布'}时间`}>
-        适配耗时 <InfoCircleOutlined />
-      </Tooltip>
-    ), key: 'elapsed', width: 159, render: (_, row) =>
-      <span className="m2m-elapsed">{elapsed(row)}</span> },
-  ]
+  const [page, setPage] = useState(0)
+  const [tier, setTier] = useState<number | null>(null)
+  const [focus, setFocus] = useState<string | null>(null)
+  const [guides, setGuides] = useState(guideDays.map(() => false))
+  const dates = period === 'custom' ? custom
+    : period === 'all' ? historyDates(syncedAt, rows) : recentDates(syncedAt, Number(period))
+  const invalid = dates.length > 0 && (!dates[0] || !dates[1] || dates[0] > dates[1])
+  const matching = rows.filter(row => row.kind === kind && matchUpgrade(row, search, dates))
+  const timed = matching.map(timedUpgrade).filter((row): row is TimedUpgrade => row !== null)
+  const details = tier === null ? matching : timed.filter(row => row.tier === tier)
+  const results = useRef<HTMLDivElement>(null)
+
+  function reset() {
+    setPage(0)
+    setTier(null)
+    setFocus(null)
+  }
+
+  function showTable(level: number | null) {
+    setTier(level)
+    setPage(0)
+    setTable(true)
+    setFocus(null)
+    results.current?.scrollIntoView({ block: 'start' })
+  }
+
+  function showChart(sha: string | null) {
+    if (tier !== null) {
+      const index = matching.findIndex(row => row.merge_sha === sha)
+      setPage(Math.floor(Math.max(0, index) / pageSize))
+      setTier(null)
+    }
+    setFocus(sha)
+    setTable(false)
+  }
+
   return (
     <>
-      <div className="m2m-tools">
-        <Input allowClear prefix={<SearchOutlined />} placeholder="搜索 PR、作者或版本"
-          aria-label="搜索 PR、作者或版本" value={search}
-          onChange={event => { setSearch(event.target.value); setPage(1) }} />
-        <DatePicker.RangePicker
-          placeholder={['合入起始日期', '合入结束日期']}
-          onChange={(value, strings) => { setDates(value ? strings : []); setPage(1) }}
-        />
-        <span className="m2m-time">{historySummary(filtered)} · 北京时间</span>
+      <section className="m2m-panel m2m-controls">
+        <div className="m2m-between">
+          <div className="m2m-segment" role="group" aria-label="升级类型">
+            {kinds.map(key => (
+              <button type="button" key={key} aria-pressed={kind === key} onClick={() => {
+                if (kind === key) return
+                setParams({ type: key })
+                setSearch('')
+                reset()
+              }}>{labels[key]}</button>
+            ))}
+          </div>
+          <div className="m2m-segment m2m-views" role="group" aria-label="展示方式">
+            <button type="button" aria-pressed={!table} onClick={() => table && showChart(null)}>
+              <LineChartOutlined />图表
+            </button>
+            <button type="button" aria-pressed={table} onClick={() => setTable(true)}>
+              <TableOutlined />详细数据
+            </button>
+          </div>
+        </div>
+        <div className="m2m-between m2m-query">
+          <div className="m2m-group">
+            <label>合入日期
+              <select value={period} onChange={e => {
+                if (e.target.value === 'custom') setCustom(dates)
+                setPeriod(e.target.value)
+                reset()
+              }}>
+                <option value="7">近 7 天</option><option value="30">近 30 天</option>
+                <option value="90">近 90 天</option><option value="all">全部</option><option value="custom">自定义</option>
+              </select>
+            </label>
+            {period === 'custom' ? (
+              <div className="m2m-group">
+                <input type="date" aria-label="合入起始日期" value={custom[0]}
+                  onChange={e => { setCustom([e.target.value, custom[1]]); reset() }} />
+                至
+                <input type="date" aria-label="合入结束日期" value={custom[1]}
+                  onChange={e => { setCustom([custom[0], e.target.value]); reset() }} />
+              </div>
+            ) : <span>{dates.map(date => date.slice(5)).join(' 至 ')}</span>}
+          </div>
+          <div className="m2m-group">
+            <input type="search" aria-label="搜索 PR、作者或版本" placeholder="搜索 PR、作者或版本"
+              value={search} onChange={e => { setSearch(e.target.value); reset() }} />
+            <span aria-live="polite">{!invalid && `${matching.length} 条记录`}</span>
+          </div>
+        </div>
+        {!complete && <div className="m2m-muted">历史数据尚未补齐</div>}
+      </section>
+      <div ref={results} className="m2m-results">
+        {invalid ? <Alert type="warning" showIcon message="请选择有效的合入日期范围" /> : table ? (
+          <HistoryTable rows={details} tier={tier} page={page} onPage={setPage} onClear={reset} onLocate={showChart} />
+        ) : (
+          <>
+            <Distribution rows={timed} total={matching.length} rollbacks={matching.filter(row => row.is_rollback).length}
+              onTier={showTable} />
+            <Main2MainTrend kind={kind} rows={timed} guides={guides} onGuidesChange={setGuides}
+              focus={focus} onDetails={() => showTable(null)} />
+          </>
+        )}
       </div>
-      <Table<UpgradeRecord>
-        size="middle" rowKey="merge_sha" columns={columns} dataSource={filtered}
-        scroll={{ x: 974 }} pagination={{ current: page, onChange: setPage, showSizeChanger: false, pageSize: 10 }}
-        locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
-          description={rows.length ? '没有匹配的升级记录' : '暂无已合入的升级记录'} /> }}
-      />
     </>
   )
 }
 
 export default function Main2MainUpgrades() {
-  const [params, setParams] = useSearchParams()
-  const kind = params.get('type') === 'tag' ? 'tag' : 'commit'
   const query = useQuery({
     queryKey: ['project-dashboard', 'main2main', 'upgrades'],
     queryFn: getUpgrades,
@@ -186,17 +358,7 @@ export default function Main2MainUpgrades() {
               return track && <Summary key={key} kind={key} track={track} history={data.history} />
             })}
           </div>
-          <section className="ws-section-card ws-section-card--flush m2m-history">
-            <div className="ws-section-header">
-              <div className="ws-section-header__copy">
-                <h2 className="ws-section-title">历史合入记录</h2>
-                {!data.reconciled_at && <span className="ws-section-subtitle">历史数据尚未补齐</span>}
-              </div>
-              <Segmented value={kind} options={kinds.map(key => ({ label: labels[key], value: key }))}
-                onChange={value => setParams({ type: value })} />
-            </div>
-            <History key={kind} kind={kind} rows={data.history.filter(row => row.kind === kind)} />
-          </section>
+          <History rows={data.history} syncedAt={data.synced_at} complete={!!data.reconciled_at} />
         </>
       )}
     </div>

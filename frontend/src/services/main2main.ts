@@ -17,6 +17,10 @@ export interface UpgradeRecord {
   is_rollback: boolean
   merge_sha: string
   pr_number: number
+  pr_title?: string | null
+  upstream_sha?: string | null
+  upstream_title?: string | null
+  upstream_pr_number?: number | null
   author: string
   from_ref: string
   from_time: string | null

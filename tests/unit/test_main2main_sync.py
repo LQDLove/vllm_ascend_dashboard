@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 from infrastructure.clients.github_client import GitHubAPIError, GitHubClient
@@ -55,6 +55,10 @@ def github(monkeypatch, tmp_path):
     monkeypatch.setattr(
         "project_dashboard.main2main_sync.get_github_cache",
         lambda: SimpleNamespace(cache_dir=tmp_path, mirror=None, ensure_ref=Mock(return_value=True)),
+    )
+    monkeypatch.setattr(
+        "project_dashboard.main2main_sync.get_vllm_cache",
+        lambda: SimpleNamespace(cache_dir=tmp_path / "vllm", mirror=None),
     )
     github = Mock(spec=GitHubClient, owner="vllm-project", repo="vllm-ascend")
     github.get_branch_head.return_value = {"sha": MERGE}
@@ -111,6 +115,11 @@ def github(monkeypatch, tmp_path):
 @pytest.mark.asyncio
 async def test_dual_pin_merge_and_repeat_poll(db, github):
     # One merge can change both files. Each track owns its time source.
+    github.responses[f"{ASCEND}/commits/{MERGE}/pulls"][1]["title"] = "Upgrade both pins"
+    commit_data = github.responses[f"{UPSTREAM}/commits/{END}"]
+    commit_data["sha"] = END
+    commit_data["commit"]["message"] = "Support model (#234)\n\nFixes #444"
+    github.responses[f"{UPSTREAM}/releases/tags/v0.36.0"]["target_commitish"] = "main"
     await sync_main2main(db, github)
     result = await read_upgrades(db)
     assert result["synced_at"] and not result["sync_failed"]
@@ -122,6 +131,11 @@ async def test_dual_pin_merge_and_repeat_poll(db, github):
     )
     commit, tag = sorted(result["history"], key=lambda row: row["kind"])
     assert commit["pr_number"] == tag["pr_number"] == 28862
+    assert commit["pr_title"] == tag["pr_title"] == "Upgrade both pins"
+    assert commit["upstream_title"] == "Support model (#234)"
+    assert commit["upstream_sha"] == END
+    assert commit["upstream_pr_number"] == 234
+    assert tag["upstream_sha"] is tag["upstream_title"] is tag["upstream_pr_number"] is None
     assert commit["is_rollback"] is tag["is_rollback"] is False
     assert commit["from_ref"] == START and commit["to_ref"] == END
     assert commit["from_time"] == "2026-12-26T16:20:11+00:00"
@@ -140,6 +154,54 @@ async def test_dual_pin_merge_and_repeat_poll(db, github):
     assert urls.count(f"{ASCEND}/commits") == 2
     assert f"{UPSTREAM}/branches/main" in urls
     assert all(not url.endswith(("/pulls", "/releases/latest")) for url in urls)
+
+
+@pytest.mark.asyncio
+async def test_backfill_old_metadata_once_from_local_mirrors(db, github, monkeypatch, tmp_path):
+    # Simulate a previously published snapshot without any title or peeled SHA.
+    await sync_main2main(db, github)
+    snapshot = await db.scalar(select(ProjectDashboardConfig))
+    snapshot.config_value = {"tracks": snapshot.config_value["tracks"]}
+    await db.commit()
+    github.reset_mock()
+    mirror = tmp_path / "vllm"
+    (mirror / ".git").mkdir(parents=True)
+    lookup = Mock(
+        side_effect=[
+            {MERGE: {"sha": MERGE, "title": "Upgrade both pins (#28862)"}},
+            {"v0.36.0": {"sha": TIP, "title": "Release: backport #100"}},
+        ]
+    )
+    monkeypatch.setattr("project_dashboard.main2main_sync.local_commits", lookup)
+    await sync_main2main(db, github)
+    await sync_main2main(db, github)
+    assert lookup.call_count == 2
+    assert lookup.call_args_list[0].args == (tmp_path, {MERGE})
+    assert lookup.call_args_list[1].args == (mirror, {END, "v0.36.0"})
+    result = await read_upgrades(db)
+    commit, tag = sorted(result["history"], key=lambda row: row["kind"])
+    assert commit["pr_title"] == tag["pr_title"] == "Upgrade both pins"
+    assert tag["upstream_sha"] == TIP
+    assert tag["upstream_title"] == "Release: backport #100"
+    assert tag["upstream_pr_number"] is None
+    assert not result["sync_failed"]
+    assert {call.args[1] for call in github._request.await_args_list} == {
+        f"{ASCEND}/commits",
+        f"{UPSTREAM}/branches/main",
+    }
+
+
+@pytest.mark.asyncio
+async def test_optional_mirror_failure_does_not_block_snapshot(db, github, monkeypatch, caplog):
+    monkeypatch.setattr(
+        "project_dashboard.main2main_sync.get_vllm_cache", Mock(side_effect=OSError())
+    )
+    await sync_main2main(db, github)
+    result = await read_upgrades(db)
+    assert "Cannot read optional vllm commit metadata" in caplog.text
+    assert result["reconciled_at"] and not result["sync_failed"]
+    assert len(result["history"]) == 2
+    assert all(row["upstream_sha"] is None for row in result["history"])
 
 
 @pytest.mark.asyncio
