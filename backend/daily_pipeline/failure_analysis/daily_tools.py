@@ -22,6 +22,7 @@ from infrastructure.storage.artifact_reader import (
 )
 
 from .agent import GITHUB_MCP_TOKEN, AnalysisRequest, parse_actions_link
+from .attribution import matches_job_conclusion
 
 GITHUB_API = "https://api.github.com"
 GITHUB_TIMEOUT_SECONDS = 15
@@ -30,7 +31,6 @@ MAX_JOB_PAGES = 5
 MAX_LOG_BYTES = 8 * 1024 * 1024
 MAX_LINE_LENGTH = 600
 MAX_EXCERPT_LINES = 30
-FAILURE_CONCLUSIONS = {"failure", "timed_out", "startup_failure"}
 ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 Target = Literal["failure", "success"]
 
@@ -89,12 +89,11 @@ class DailyEvidence:
         else:
             jobs = [self._get(f"{actions}/jobs/{link.job_id}").json()]
 
-        conclusions = FAILURE_CONCLUSIONS if target == "failure" else {"success"}
         candidates = [
             job
             for job in jobs
             if str(job.get("run_id")) == link.run_id
-            and job.get("conclusion") in conclusions
+            and matches_job_conclusion(target, job.get("conclusion"))
             and (link.job_id is None or str(job.get("id")) == link.job_id)
         ]
         if link.job_id is None and self._request.case_name:
@@ -143,6 +142,7 @@ class DailyEvidence:
             return self._logs[job["url"]]
 
         path = self._workspace / f"job-{job['id']}.log"
+        data: bytes | bytearray
         if path.is_file():
             with path.open("rb") as log:
                 data = log.read(MAX_LOG_BYTES + 1)

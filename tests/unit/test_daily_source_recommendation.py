@@ -478,6 +478,45 @@ async def test_opt_out_run_preserves_recommendation_when_the_same_case_fails_aga
         assert recommendation.problem_pr_number is None
 
 
+def _attribution(repository, *numbers):
+    candidates = [
+        {"basis": "diff_match", "url": f"https://github.com/{repository}/pull/{number}"}
+        for number in numbers
+    ]
+    return {
+        "classification": {"category": "code"},
+        "localization": {
+            "candidate_prs": candidates,
+            "attribution_checked": True,
+            "pr_verdict": "confirmed",
+            "culprit_pr_url": candidates[0]["url"],
+        },
+    }
+
+
+def test_only_verified_same_repository_culprits_change_daily_recommendations():
+    repo = "example/project"
+    analysis = _attribution(repo, 100)
+    assert daily._suggested_problem_pr(analysis, repo) == 100
+    assert daily._suggested_problem_pr(analysis, "other/project") is None
+    assert daily._suggested_problem_pr(_attribution(repo, 100, 101), repo) is None
+    for invalid in (
+        {"attribution_checked": False},
+        {"attribution_checked": "true"},
+        {"pr_verdict": "suspected"},
+        {"pr_verdict": "inconclusive"},
+        {"culprit_pr_url": "https://github.com/example/project/pull/101"},
+        {"culprit_pr_url": "https://github.com/example/project/pull/100?redirect=1"},
+        {"culprit_pr_url": None},
+    ):
+        item = _attribution(repo, 100)
+        item["localization"].update(invalid)
+        assert daily._suggested_problem_pr(item, repo) is None
+    # A single diff_match in historical analyses was never a confirmation.
+    analysis["localization"] = {"candidate_prs": analysis["localization"]["candidate_prs"]}
+    assert daily._suggested_problem_pr(analysis, repo) is None
+
+
 @pytest.mark.asyncio
 async def test_manual_decision_replaces_only_its_own_failure_suggestion():
     engine = create_engine("sqlite://")
@@ -495,9 +534,7 @@ async def test_manual_decision_replaces_only_its_own_failure_suggestion():
     def turn(identity, failure, *numbers, operator=None):
         return daily.DailyAnalysisTurn(
             id=identity, failure_id=failure, kind="analysis", status="completed", created_at=point, operator=operator,
-            analysis={"classification": {"category": "code"}, "localization": {"candidate_prs": [
-                {"basis": "diff_match", "url": f"https://github.com/{repository}/pull/{number}"} for number in numbers
-            ]}},
+            analysis=_attribution(repository, *numbers),
         )
 
     with Session(engine) as session:

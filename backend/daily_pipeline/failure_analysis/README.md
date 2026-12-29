@@ -8,6 +8,21 @@ Configure the provider, protocol, base URL, model, output budget and API key und
 
 The Daily scheduler processes queued analysis and follow-up turns. The worker loads the closest previous successful Job matching the case, repository, branch, hardware and version when available. Dashboard evidence tools read GitHub through the audited Daily client. Classification, candidate PRs, evidence, conversation, model and tool event timestamps are stored per failure in `daily_pipeline_analysis_turns`. The executor can read them under 处理进展 → Agent 分析建议 and use the existing manual processing form. Advisory requests do not update workflow nodes, change the case category, or act on PRs.
 
+## Attribution and skill boundaries
+
+DSH loads only the bundled `classify-daily-failure` and `locate-daily-regression` skills via
+`tool-skill`. The dashboard gives them read-only, audited evidence tools, not shell or filesystem access.
+Job identity and attempt, matching successful execution, actual vLLM and vLLM-Ascend checkouts,
+complete commit intervals, PR patches and source reads are checked against per-session tool receipts.
+The dispatch workflow SHA is not a checkout. Without a baseline the agent may trace the failing
+revision directly; an unverified supplied baseline must not silently switch to that mode.
+
+Only a single explicitly confirmed PR with matching evidence can feed automatic version recommendations.
+Unverified historical reports and standalone CLI results cannot authorize a recommendation.
+Manual decisions take precedence. The JSON includes `pr_verdict`, `culprit_pr_url` and
+server-owned `attribution_checked` under `localization`. Raw logs and diffs are not stored in the
+temporary receipt file, which is removed when the session ends.
+
 ## Python interface
 
 From `backend/`, import the public models and the Agent from `daily_pipeline.failure_analysis`.
@@ -61,10 +76,10 @@ The Daily tools take the failure and baseline links from the validated request. 
 2. Set `DEEPSEEK_API_KEY` for the default route. To use another route, configure the Harness `sdk` profile or pass `--harness-patch`, then use `--provider` and `--model`.
 3. Set `GITHUB_PERSONAL_ACCESS_TOKEN` with read access to Actions logs and the repositories you will analyze, or provide `HarnessOptions.github_token` from Python. Installing [GitHub MCP Server](https://github.com/github/github-mcp-server/releases) on `PATH` adds its read-only repository and PR tools. The Daily tools also support publicly accessible data without a token.
 
-Run the following command from the repository root.
+Run the following command from `backend/`.
 
 ```sh
-python -m backend.daily_pipeline.failure_analysis.analyze "https://github.com/OWNER/REPO/actions/runs/123/job/456" --harness-home /path/to/daily-harness
+python -m daily_pipeline.failure_analysis.analyze "https://github.com/OWNER/REPO/actions/runs/123/job/456" --harness-home /path/to/daily-harness
 ```
 
 Use a dedicated Harness home. Pass `--case-name` to identify a matrix Job when starting from a Run link and `--success-url` to give localization a baseline. Use a trusted `--workspace` for a local checkout or a prepared log named `job-456.log`. The Daily tool verifies the Job in GitHub before choosing that file.

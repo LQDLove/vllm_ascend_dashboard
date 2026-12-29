@@ -10,6 +10,7 @@ from sqlalchemy import (
     UniqueConstraint,
 )
 from sqlalchemy.dialects.mysql import DATETIME, JSON, MEDIUMTEXT
+from sqlalchemy.orm import Mapped, mapped_column
 
 from . import Base
 
@@ -68,17 +69,17 @@ class DailyAnalysisTurn(Base):
     id = Column(BigInteger, primary_key=True, autoincrement=True)
     failure_id = Column(BigInteger, ForeignKey("daily_pipeline_failures.id", ondelete="CASCADE"), nullable=False, index=True)
     kind = Column(String(16), nullable=False)
-    status = Column(String(16), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
     question = Column(Text)
     operator = Column(String(255))
     model = Column(String(255))
     answer = Column(Text().with_variant(MEDIUMTEXT(), "mysql"))
     analysis = Column(JSON)
-    events = Column(JSON)
+    events: Mapped[list[dict] | None] = mapped_column(JSON, nullable=True)
     error = Column(Text)
     created_at = Column(DATETIME(fsp=6), nullable=False)
     lease_until = Column(DATETIME(fsp=6))
-    claim = Column(String(32))
+    claim: Mapped[str | None] = mapped_column(String(32), nullable=True)
 
 
 class DailyAnalysisEvaluation(Base):

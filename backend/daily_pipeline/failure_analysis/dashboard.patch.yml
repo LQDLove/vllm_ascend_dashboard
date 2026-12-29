@@ -14,6 +14,7 @@
     env:
       PYTHONPATH: !!js process.env.DAILY_FAILURE_TOOL_IMPORT_ROOT
       DAILY_FAILURE_ANALYSIS_REQUEST: !!js process.env.DAILY_FAILURE_ANALYSIS_REQUEST
+      DAILY_DSH_EVIDENCE_FILE: !!js process.env.DAILY_DSH_EVIDENCE_FILE
       DATABASE_URL: !!js process.env.DATABASE_URL
       JWT_SECRET: !!js process.env.JWT_SECRET
       KUBECONFIG_ENCRYPTION_KEY: !!js "process.env.KUBECONFIG_ENCRYPTION_KEY || ''"
@@ -38,8 +39,6 @@
 - id: tool-subagent-fork
   disabled: true
 - id: tool-agent-team
-  disabled: true
-- id: tool-skill
   disabled: true
 - id: tool-jobs
   disabled: true

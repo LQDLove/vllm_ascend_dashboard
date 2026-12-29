@@ -4,9 +4,10 @@ import asyncio
 import logging
 from datetime import timedelta
 from threading import Lock
+from typing import cast
 from uuid import uuid4
 
-from sqlalchemy import and_, or_, select, update
+from sqlalchemy import CursorResult, and_, or_, select, update
 
 from daily_pipeline.agent_evaluation import record_analysis
 from daily_pipeline.failure_analysis.agent import (
@@ -14,6 +15,10 @@ from daily_pipeline.failure_analysis.agent import (
     AnalysisError,
     AnalysisRequest,
     DailyFailureAgent,
+)
+from daily_pipeline.failure_analysis.baseline_repository import (
+    failure_target,
+    previous_daily_success,
 )
 from daily_pipeline.failure_analysis.dashboard import model_config, utcnow
 from daily_pipeline.github_links import github_run_url
@@ -23,13 +28,7 @@ from infrastructure.db.base import SessionLocal
 from infrastructure.persistence.models.daily_pipeline_collection import (
     DailyPipelineCollectionNode as Node,
 )
-from infrastructure.persistence.models.daily_pipeline_collection import (
-    DailyPipelineCollectionRun as Run,
-)
 from infrastructure.persistence.models.daily_pipeline_tracking import DailyAnalysisTurn as Turn
-from infrastructure.persistence.models.daily_pipeline_tracking import (
-    DailyPipelineFailure as Failure,
-)
 
 logger = logging.getLogger("daily_pipeline.analysis")
 LEASE = timedelta(minutes=3)
@@ -62,54 +61,29 @@ async def claim_turn():
         return turn
 
 
+def _job_link(repository: str, node: Node) -> str | None:
+    run_id = node.source_run_id or node.run_id
+    job_id = node.source_id
+    if not isinstance(run_id, int) or not isinstance(job_id, int) or run_id <= 0 or job_id <= 0:
+        return None
+    return github_run_url(repository, run_id, job_id)
+
+
 async def inputs(db, turn):
     config = await model_config(db)
     if not config.get("key"):
         raise AnalysisError("请先配置分析模型和 API Key")
-    row = (
-        await db.execute(
-            select(Node, Run)
-            .select_from(Failure)
-            .join(Node, Node.id == Failure.node_id)
-            .join(Run, Run.run_id == Node.run_id)
-            .where(Failure.id == turn.failure_id)
-        )
-    ).one()
-    node, run = row
-    url = github_run_url(run.repository, node.source_run_id or node.run_id, node.source_id)
-    if not url or not node.source_id:
+    node, run = await failure_target(db, turn.failure_id)
+    repository = str(run.repository or "")
+    url = _job_link(repository, node)
+    if not url:
         raise AnalysisError("采集记录缺少失败 Job 链接")
-    baseline = (
-        await db.scalar(
-            select(Node)
-            .join(Run, Run.run_id == Node.run_id)
-            .where(
-                Run.repository == run.repository,
-                Run.source_branch == run.source_branch,
-                Run.deleted_at.is_(None),
-                Node.name == node.name,
-                Node.hardware == node.hardware,
-                Node.case_type == node.case_type,
-                Node.vllm_version == node.vllm_version,
-                Node.node_type == "test_job",
-                Node.result == "success",
-                Node.source_id.is_not(None),
-                Node.execution_started_at < node.execution_started_at,
-            )
-            .order_by(Node.execution_started_at.desc(), Node.id.desc())
-            .limit(1)
-        )
-        if node.execution_started_at
-        else None
+    baseline = await previous_daily_success(db, node, run)
+    request = AnalysisRequest(
+        failure_url=url, success_url=_job_link(repository, baseline) if baseline else None,
+        case_name=str(node.name),
+        branch=(run.source_branch or "").removeprefix("refs/heads/") or None,
     )
-    good = (
-        github_run_url(
-            run.repository, baseline.source_run_id or baseline.run_id, baseline.source_id
-        )
-        if baseline
-        else None
-    )
-    request = AnalysisRequest(failure_url=url, success_url=good, case_name=node.name)
     context = {}
     if turn.kind == "chat":
         analysis = {}
@@ -154,8 +128,8 @@ def run_model(config, request, context, question, event, kind="analysis"):
             finding = agent.classify(request)
             return {"analysis": {"classification": finding.model_dump(mode="json")}}
         if kind == "locate":
-            finding = agent.locate(request)
-            return {"analysis": {"localization": finding.model_dump(mode="json")}}
+            localization = agent.locate(request)
+            return {"analysis": {"localization": localization.model_dump(mode="json")}}
         if question:
             return {"answer": agent.discuss(request, context, question)}
         return {"analysis": agent.analyze(request).model_dump(mode="json")}
@@ -166,7 +140,7 @@ async def persist(turn, **values):
         result = await db.execute(
             update(Turn).where(Turn.id == turn.id, Turn.claim == turn.claim).values(**values)
         )
-        updated = result.rowcount == 1
+        updated = cast(CursorResult, result).rowcount == 1
         if updated and values.get("status") == "completed":
             record_analysis(db, turn, values.get("analysis"))
             if turn.kind == "analysis" and turn.operator is None:

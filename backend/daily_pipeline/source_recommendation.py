@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from daily_pipeline.pull_requests import located_pull_request
+from failure_analysis.pr_links import confirmed_pr_url, github_pr_url
 from infrastructure.clients.daily_pipeline_collection import (
     PAGE_SIZE,
     CollectionSourceError,
@@ -155,16 +156,23 @@ def _suggested_problem_pr(analysis: Any, repository: str) -> int | None:
         not isinstance(classification, dict)
         or classification.get("category") != "code"
         or not isinstance(localization, dict)
+        or localization.get("attribution_checked") is not True
     ):
         return None
+    # Legacy or merely plausible diff matches must not move the recommended SHA.
+    culprit = confirmed_pr_url(localization.get("pr_verdict"), localization.get("culprit_pr_url"))
     candidates = localization.get("candidate_prs")
-    if not isinstance(candidates, list) or len(candidates) != 1:
+    if not culprit or not isinstance(candidates, list) or len(candidates) != 1:
         return None
     candidate = candidates[0]
-    if not isinstance(candidate, dict) or candidate.get("basis") != "diff_match":
+    if (
+        not isinstance(candidate, dict)
+        or candidate.get("basis") != "diff_match"
+        or (github_pr_url(candidate.get("url")) or "").casefold() != culprit.casefold()
+    ):
         return None
     try:
-        return located_pull_request({"pr_url": candidate.get("url")}, repository)["pr_number"]
+        return int(located_pull_request({"pr_url": culprit}, repository)["pr_number"])
     except ValueError:
         return None
 
@@ -205,7 +213,7 @@ async def _active_problem_prs(db: AsyncSession, run_id: int, repository: str) ->
         )
         .order_by(Failure.id, Execution.attempt_no.desc())
     )
-    latest = {}
+    latest: dict[int, tuple[int | None, Any]] = {}
     for failure_id, locating_node_id, result in rows:
         latest.setdefault(failure_id, (locating_node_id, result))
 
@@ -259,7 +267,7 @@ async def _mainline_batches(
     position = 0
 
     while sha is not None:
-        batch = []
+        batch: list[MainlinePoint] = []
         while sha is not None and len(batch) < _PR_LOOKUP_BATCH_SIZE:
             if sha in seen:
                 raise CollectionSourceError("GitHub 分支提交链出现重复 SHA")
@@ -295,7 +303,8 @@ def _merged_on_branch(pull: dict[str, Any], branch: str, before: datetime) -> da
 async def _commit_pull_requests(client: DailyCollectionClient, sha: str) -> list[dict[str, Any]]:
     try:
         async with asyncio.timeout(_PR_METADATA_TIMEOUT):
-            return await client.pages(f"{client.prefix}/commits/{sha}/pulls")
+            pulls: list[dict[str, Any]] = await client.pages(f"{client.prefix}/commits/{sha}/pulls")
+            return pulls
     except (CollectionSourceError, TimeoutError):
         return []
 
@@ -368,8 +377,9 @@ async def refresh_source_recommendation(db: AsyncSession) -> bool:
                         pending.add(number)
                 awaiting_predecessor: set[int] = set()
                 if not baseline_ready or pending:
-                    start_sha = baseline.get("commit_sha")
-                    if not baseline_ready:
+                    if baseline_ready:
+                        start_sha = _commit_sha(baseline["commit_sha"])
+                    else:
                         # The recorded run anchors this round to the dispatched branch revision.
                         run = await client.run(history.run_id)
                         start_sha = _commit_sha(run["head_sha"])
@@ -415,16 +425,16 @@ async def refresh_source_recommendation(db: AsyncSession) -> bool:
     complete = _has_sha(_config_value(baseline_row.config_value))
     for number in sorted(active.keys() | previous_prs.keys()):
         previous = previous_prs.get(number, {})
-        point = candidates.get(number)
+        predecessor = candidates.get(number)
         if not previous and number not in active:
             continue
         excluded = number in ineligible or previous.get("ineligible", False)
         value = {**(previous or _round_value(history)), "outdate": excluded or number not in active}
         if excluded:
             value["ineligible"] = True
-        if point is not None and number in active and not _has_sha(previous):
+        if predecessor is not None and number in active and not _has_sha(previous):
             value.pop("merged_at", None)
-            value.update(asdict(point), sha_source=_MAINLINE_SOURCE)
+            value.update(asdict(predecessor), sha_source=_MAINLINE_SOURCE)
         if number in active and not excluded and not _has_sha(value):
             complete = False
         if value != previous:

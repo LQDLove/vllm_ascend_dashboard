@@ -19,6 +19,16 @@
 - id: tool-ask-user
   disabled: true
 
+- id: skill-filesystem
+  config:
+    includeDefaultRoots: false
+    customSkillDirs:
+      - !!js process.env.DAILY_DSH_SKILLS_DIR
+- id: skill-office
+  disabled: true
+- id: tool-skill
+  disabled: false
+
 - insert:
     - id: daily-ci-evidence
       name: '@deepseek-ai/dsh-mcp-client'

@@ -5,6 +5,8 @@ import { useState, type ReactNode } from 'react'
 import { Button, Card, Collapse, Empty, Input, Space, Spin, Tabs, Tag, Typography, message } from 'antd'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { isAxiosError } from 'axios'
+import { CONFIDENCE_MAP } from '../../../components/ciAnalysisHelpers'
+import { dailyPrDetails, dailyPrSummary } from '../shared/dailyPrAttribution'
 import type { DailyFailedCaseDetail } from '../../../types/dailyPipeline'
 import { ResultEvaluation } from '../agent-evaluation/EvaluationControls'
 import { useInlineEvaluation } from '../agent-evaluation/useInlineEvaluation'
@@ -20,6 +22,7 @@ import {
   type Evidence,
 } from '../../../services/dailyAnalysis'
 import { formatCollectionTime } from '../collection/collectionDisplay'
+import './ProcessingProgress.css'
 
 const categories: Record<string, { label: string; color: string }> = {
   code: { label: '代码问题', color: 'blue' },
@@ -130,12 +133,6 @@ function ReadableProse({
   </div>
 }
 
-function parsePullRequestLink(url: string): { repo: string; number: string } | null {
-  const match = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/([0-9]+)/i.exec(url)
-  if (!match) return null
-  return { repo: match[1], number: match[2] }
-}
-
 function Sources({ items }: { items: Evidence[] }) {
   return <ul className="daily-analysis-list">{items.map((e, i) => {
     const meta = evidenceKinds[e.kind]
@@ -169,7 +166,8 @@ function ComparisonBar({ comparisons }: { comparisons?: Comparison[] }) {
           </span>
         ) : compareUrl ? (
           <a className="daily-comparison-sha" href={compareUrl} target="_blank" rel="noreferrer">
-            <code>{shortPass}</code> → <code>{shortFail}</code> ↗
+            <code>{shortPass}</code> → <code>{shortFail}</code>
+            {item.commit_count != null && <span>相差 {item.commit_count} 个提交</span>} ↗
           </a>
         ) : (
           <span className="daily-comparison-sha">
@@ -210,49 +208,57 @@ export function ClassificationFinding({ classification: c }: { classification: N
   </div>
 }
 
-function CandidatePrCard({ pr }: { pr: { url: string; detail: string; evidence: Evidence[] } }) {
-  const parsed = parsePullRequestLink(pr.url)
-  return <div className="daily-pr-card">
-    <div className="daily-pr-card-header">
-      <Space size={6} wrap>
-        {parsed ? (
-          <>
-            <Tag color="blue" style={{ marginInlineEnd: 0 }}>PR #{parsed.number}</Tag>
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>{parsed.repo}</Typography.Text>
-          </>
-        ) : (
-          <Tag color="blue" style={{ marginInlineEnd: 0 }}>候选 PR</Tag>
-        )}
-      </Space>
-      {/^https:\/\//i.test(pr.url) && (
-        <a href={pr.url} target="_blank" rel="noreferrer" className="daily-pr-card-link">查看 PR ↗</a>
-      )}
-    </div>
-    <ReadableProse text={pr.detail} previewBlocks={2} previewChars={260} />
-    {pr.evidence.length > 0 && (
-      <Collapse
-        size="small"
-        className="daily-pr-evidence-collapse"
-        items={[{ key: 'ev', label: `证据链（${pr.evidence.length} 条）`, children: <Sources items={pr.evidence} /> }]}
-      />
+export function DailyPrVerdict({ data }: { data: Advice }) {
+  const summary = dailyPrSummary(data)
+  if (!summary) return data.localization_error ? '定位未完成' : '—'
+  return <Space wrap size={4}>
+    <Tag color={summary.color} style={{ marginInlineEnd: 0 }}>{summary.label}</Tag>
+    {summary.prUrl && (
+      <a href={summary.prUrl} target="_blank" rel="noreferrer">PR #{summary.prNumber} ↗</a>
     )}
-  </div>
+  </Space>
+}
+
+function PrEvidence({ data }: { data: Advice }) {
+  const { confirmedDetail, confirmedEvidence, leads } = dailyPrDetails(data)
+  return <>
+    {confirmedDetail && <ReadableProse text={confirmedDetail} previewBlocks={2} previewChars={260} />}
+    {confirmedEvidence.length > 0 && (
+      <Collapse size="small" items={[{
+        key: 'evidence', label: `引入 PR 的证据（${confirmedEvidence.length} 条）`,
+        children: <Sources items={confirmedEvidence} />,
+      }]} />
+    )}
+    {leads.length > 0 && (
+      <Collapse size="small" items={[{
+        key: 'leads', label: `排查线索（未证实，${leads.length} 条）`,
+        children: <div className="daily-pr-card-list">
+          {leads.map(pr => <div key={pr.url} className="daily-pr-card">
+            <div className="daily-pr-card-header">
+              <a href={pr.url} target="_blank" rel="noreferrer">{pr.repo} #{pr.number} ↗</a>
+              <Tag color={CONFIDENCE_MAP[pr.confidence].color}>{CONFIDENCE_MAP[pr.confidence].label}</Tag>
+            </div>
+            <ReadableProse text={pr.reason} previewBlocks={2} previewChars={260} />
+            {pr.caveat && <div>存疑点：{renderInlineCode(pr.caveat)}</div>}
+            <Sources items={pr.evidence} />
+          </div>)}
+        </div>,
+      }]} />
+    )}
+  </>
 }
 
 export function LocalizationFinding({ data, showTitle = true }: { data: Advice; showTitle?: boolean }) {
   const loc = data.localization
   return <div className="daily-localization-finding">
     {loc && <>
-      {showTitle && <Typography.Title level={5} style={{ margin: 0 }}>引入问题的候选 PR</Typography.Title>}
-      {loc.candidate_prs.length > 0 ? (
-        <div className="daily-pr-card-list">
-          {loc.candidate_prs.map(pr => <CandidatePrCard key={pr.url} pr={pr} />)}
-        </div>
-      ) : (
-        <Tag className="daily-no-candidate-tag">暂无有因果证据支持的候选 PR</Tag>
-      )}
+      <Space wrap>
+        {showTitle && <Typography.Title level={5} style={{ margin: 0 }}>引入 PR</Typography.Title>}
+        <DailyPrVerdict data={data} />
+      </Space>
       <ComparisonBar comparisons={loc.comparisons} />
       <ReadableProse text={loc.summary} previewBlocks={3} previewChars={360} />
+      <PrEvidence data={data} />
       <MissingInformation items={loc.missing_information} />
     </>}
     {data.localization_error && <p role="alert" className="daily-analysis-error">PR 定位未完成 · {data.localization_error}</p>}
@@ -279,7 +285,7 @@ export function StageRecommendation({ failureId, stage, canRequest }: {
   const history = useFailureAdvice(failureId)
   const evaluation = useInlineEvaluation()
   const isClassification = stage === 'classify'
-  const title = isClassification ? 'Agent 推荐分类' : '引入问题的候选 PR'
+  const title = isClassification ? 'Agent 推荐分类' : '引入 PR 定位'
   const turns = history.data || []
   const latest = turns.filter(t => t.kind === stage || t.kind === 'analysis').pop()
   const busy = turns.some(isActive)

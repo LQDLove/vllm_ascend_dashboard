@@ -14,13 +14,23 @@ export interface AnalysisConfig {
 }
 
 export interface Evidence { kind: string; url: string; detail: string }
-export interface Comparison { repository: string; successful_sha: string | null; failed_sha: string }
+export interface Comparison { repository: string; successful_sha: string | null; failed_sha: string; commit_count?: number | null }
+export interface DailyPrCandidate {
+  url: string
+  detail: string
+  evidence: Evidence[]
+  confidence?: 'high' | 'medium' | 'low'
+  caveat?: string | null
+}
 export interface Advice {
   classification?: { category: string; summary: string; evidence: Evidence[]; missing_information: string[] }
   localization?: {
     summary: string
     comparisons?: Comparison[]
-    candidate_prs: { url: string; detail: string; evidence: Evidence[] }[]
+    attribution_checked?: boolean
+    pr_verdict?: 'confirmed' | 'suspected' | 'inconclusive' | 'not_applicable'
+    culprit_pr_url?: string | null
+    candidate_prs: DailyPrCandidate[]
     missing_information: string[]
   } | null
   localization_error?: string | null
