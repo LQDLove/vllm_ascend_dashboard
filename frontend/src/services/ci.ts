@@ -768,7 +768,7 @@ export interface DailyFailureJob {
   updated_by: string | null
   status_updated_at: string | null
   github_job_url: string | null
-  // 扩展失败追踪字段（前端先行展示，后端持久化逐步接入）
+  // 扩展失败追踪字段
   branch?: string | null
   test_yaml?: string | null
   progress?: string | null
@@ -794,6 +794,17 @@ export interface DailyFailureDeletedPageResponse {
   page_size: number
 }
 
+export interface DailyFailureProblemCategoryItem {
+  name: string
+  color: string
+  enabled: boolean
+}
+
+export interface DailyFailureProblemCategoriesResponse {
+  items: DailyFailureProblemCategoryItem[]
+  updated_at: string | null
+}
+
 export interface DailyFailureStats {
   date: string
   total_failed_jobs: number
@@ -814,7 +825,11 @@ export interface DailyFailureUpdateRequest {
   processing_status?: string
   owner?: string | null
   problem_category?: string | null
+  problem_description?: string | null
   is_ci_issue?: boolean | null
+  dts_ticket?: string | null
+  introduced_pr?: string | null
+  fixed_pr?: string | null
   related_pr?: string | null
   notes?: string | null
   processing_time?: string | null
@@ -939,6 +954,21 @@ export const batchUpdateFailureStatus = async (
   const response = await api.put<{ message: string; count: number }>(
     `/ci/daily-failures/batch-status?${ids.map(id => `ids=${id}`).join('&')}`,
     data
+  )
+  return response.data
+}
+
+export const getDailyFailureProblemCategories = async (): Promise<DailyFailureProblemCategoriesResponse> => {
+  const response = await api.get<DailyFailureProblemCategoriesResponse>('/ci/daily-failures/problem-categories')
+  return response.data
+}
+
+export const updateDailyFailureProblemCategories = async (
+  items: DailyFailureProblemCategoryItem[],
+): Promise<DailyFailureProblemCategoriesResponse> => {
+  const response = await api.put<DailyFailureProblemCategoriesResponse>(
+    '/ci/daily-failures/problem-categories',
+    { items },
   )
   return response.data
 }

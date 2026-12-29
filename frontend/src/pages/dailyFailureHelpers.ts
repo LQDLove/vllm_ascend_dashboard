@@ -1,7 +1,11 @@
 import type { DateFilterMode } from '../components/workflowDateRanges'
 import type { UserResponse } from '../services/auth'
-import type { DailyFailureJob, DailyFailureUpdateRequest } from '../services/ci'
-import type { FailureAnalysis } from '../services/failureAnalysis'
+import type {
+  DailyFailureJob,
+  DailyFailureProblemCategoryItem,
+  DailyFailureUpdateRequest,
+} from '../services/ci'
+import { PROBLEM_CATEGORY_MAP, type FailureAnalysis } from '../services/failureAnalysis'
 import type { Can } from '../utils/routeAccess'
 import { buildXlsxBlob, type XlsxCell, type XlsxMerge } from '../utils/xlsxExport'
 
@@ -31,7 +35,9 @@ export function canEditDailyFailure(
 // Multiple people can work on a failure. Do not overwrite fields they changed while the modal was open.
 export function changedFailureFields(job: DailyFailureJob, draft: DailyFailureUpdateRequest): DailyFailureUpdateRequest {
   return Object.fromEntries(Object.entries(draft).filter(([key, value]) => {
-    const previous = job[key as keyof DailyFailureUpdateRequest]
+    const previous = key === 'fixed_pr'
+      ? (job.fixed_pr ?? job.related_pr)
+      : job[key as keyof DailyFailureUpdateRequest]
     if (key === 'problem_category') return value !== formatProblemCategories(parseProblemCategories(job.problem_category))
     if ((key === 'processing_time' || key === 'closure_time') && previous && value) {
       return Date.parse(String(previous)) !== Date.parse(String(value))
@@ -69,10 +75,12 @@ export interface PageRowSpans {
 }
 
 export interface InlineRowUpdates {
-  problem_description?: string
+  problem_description?: string | null
   is_ci_issue?: boolean | null
   problem_category?: string | null
-  dts_ticket?: string
+  dts_ticket?: string | null
+  introduced_pr?: string | null
+  fixed_pr?: string | null
 }
 
 export interface GroupRowIds {
@@ -117,14 +125,56 @@ export const TABLE_COLUMN_OPTIONS: Array<{ key: string; label: string }> = [
 
 export const ALL_TABLE_COLUMN_KEYS = TABLE_COLUMN_OPTIONS.map((col) => col.key)
 
-export const PROBLEM_CATEGORIES = [
-  '代码问题',
-  '版本配套问题',
-  '环境问题',
-  '用例问题',
-  'workflow执行问题',
-  '未能分类',
+export const DEFAULT_PROBLEM_CATEGORY_ITEMS: DailyFailureProblemCategoryItem[] = [
+  { name: '代码问题', color: 'blue', enabled: true },
+  { name: '版本配套问题', color: 'purple', enabled: true },
+  { name: '环境问题', color: 'orange', enabled: true },
+  { name: '用例问题', color: 'cyan', enabled: true },
+  { name: 'workflow执行问题', color: 'magenta', enabled: true },
+  { name: '未能分类', color: 'default', enabled: true },
 ]
+
+export const PROBLEM_CATEGORIES = DEFAULT_PROBLEM_CATEGORY_ITEMS.map((item) => item.name)
+
+export const PROBLEM_CATEGORY_COLOR_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: 'blue', label: '蓝色' },
+  { value: 'purple', label: '紫色' },
+  { value: 'orange', label: '橙色' },
+  { value: 'cyan', label: '青色' },
+  { value: 'magenta', label: '洋红' },
+  { value: 'green', label: '绿色' },
+  { value: 'red', label: '红色' },
+  { value: 'geekblue', label: '极客蓝' },
+  { value: 'gold', label: '金色' },
+  { value: 'volcano', label: '火山橙' },
+  { value: 'lime', label: '青柠' },
+  { value: 'default', label: '默认灰' },
+]
+
+export function getEnabledProblemCategories(
+  items: DailyFailureProblemCategoryItem[],
+): DailyFailureProblemCategoryItem[] {
+  return items.filter((item) => item.enabled)
+}
+
+export function buildProblemCategoryMetaMap(
+  items: DailyFailureProblemCategoryItem[],
+): Record<string, { color: string; label: string; enabled: boolean }> {
+  const map: Record<string, { color: string; label: string; enabled: boolean }> = {}
+  for (const [key, info] of Object.entries(PROBLEM_CATEGORY_MAP)) {
+    map[key] = { color: info.color, label: info.label, enabled: false }
+  }
+  for (const item of items) {
+    const name = item.name.trim()
+    if (!name) continue
+    map[name] = {
+      color: item.color || 'default',
+      label: name,
+      enabled: item.enabled,
+    }
+  }
+  return map
+}
 
 export const SECONDARY_CATEGORY_CODE_MAP: Record<string, string> = {
   code: '代码问题',
@@ -494,6 +544,9 @@ export function filterDailyFailureJobs(
         job.notes,
         job.problem_description,
         job.dts_ticket,
+        job.introduced_pr,
+        job.fixed_pr,
+        job.related_pr,
       ].filter(Boolean).join(' ').toLowerCase()
       if (!hay.includes(kw)) return false
     }

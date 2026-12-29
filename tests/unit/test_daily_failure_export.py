@@ -27,7 +27,11 @@ def test_daily_failure_csv_contains_tracking_fields_and_utf8_bom():
         deployment_type="single-node",
         processing_status="处理中",
         problem_category="基础设施",
-        related_pr="123",
+        problem_description="推理精度对比失败",
+        dts_ticket="DTS202612290001",
+        introduced_pr="29067",
+        fixed_pr="https://github.com/vllm-project/vllm-ascend/pull/29100",
+        related_pr="29100",
         notes="包含,逗号和\n换行",
         github_job_url="https://github.com/example/actions/runs/123/job/654321",
         updated_by="admin",
@@ -44,6 +48,10 @@ def test_daily_failure_csv_contains_tracking_fields_and_utf8_bom():
     assert exported["Workflow"] == "Nightly-A3"
     assert exported["运行结果"] == "失败"
     assert exported["责任人"] == "张三"
+    assert exported["问题描述"] == "推理精度对比失败"
+    assert exported["DTS单"] == "DTS202612290001"
+    assert exported["引入PR"] == "29067"
+    assert exported["修复PR"] == "https://github.com/vllm-project/vllm-ascend/pull/29100"
     assert exported["备注"] == "包含,逗号和\n换行"
     assert exported["开始时间(北京时间)"] == "2026-08-21 09:02:03"
     assert exported["Run ID"] == "123456"

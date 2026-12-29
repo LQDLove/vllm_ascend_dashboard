@@ -13,14 +13,17 @@ import {
   DownloadOutlined,
   RestOutlined,
   RobotOutlined,
+  TagsOutlined,
 } from '@ant-design/icons'
 import type { ProFormInstance } from '@ant-design/pro-components'
 import dayjs, { type Dayjs } from 'dayjs'
 import {
   useBatchUpdateFailureStatus,
+  useDailyFailureProblemCategories,
   useDailyFailures,
   useDailyFailuresPage,
   useDeleteDailyFailures,
+  useUpdateDailyFailureProblemCategories,
   useUpdateFailureStatus,
 } from '../hooks/useCI'
 import {
@@ -38,7 +41,12 @@ import {
   getInitialDateFilterMode,
   type DateFilterMode,
 } from '../components/workflowDateRanges'
-import type { DailyFailureBatchUpdateRequest, DailyFailureJob } from '../services/ci'
+import type {
+  DailyFailureBatchUpdateRequest,
+  DailyFailureJob,
+  DailyFailureProblemCategoryItem,
+  DailyFailureUpdateRequest,
+} from '../services/ci'
 import { responseErrorText } from '../utils/requestError'
 import { RefreshButton, RefreshLayout } from './daily-pipeline/shared/DailyTableRefreshLayout'
 import './daily-pipeline/cases/DailyCases.css'
@@ -47,6 +55,7 @@ import { DailyFailureFilterBar } from './DailyFailureFilterBar'
 import { QueryFailure } from '../components/QueryFailure'
 import {
   DailyFailureBatchEditModal,
+  DailyFailureCategoryConfigModal,
   DailyFailureDeletedDrawer,
   DailyFailureExportModal,
   DailyFailureSingleEditModal,
@@ -56,8 +65,10 @@ import {
   DAILY_FAILURE_EXPORT_REUSE_KEY,
   DAILY_FAILURE_PREFERENCES_KEY,
   DAILY_FAILURE_VISIBLE_COLS_KEY,
+  DEFAULT_PROBLEM_CATEGORY_ITEMS,
   EXPORT_COLUMNS,
   buildDailyFailureXlsxBlob,
+  buildProblemCategoryMetaMap,
   canEditDailyFailure,
   changedFailureFields,
   computeGroupRowSpans,
@@ -65,6 +76,7 @@ import {
   filterDailyFailureJobs,
   formatAnalysisExportCell,
   formatProblemCategories,
+  getEnabledProblemCategories,
   loadVisibleColumnKeys,
   mapVisibleColsToExportCols,
   parseProblemCategories,
@@ -100,15 +112,20 @@ function DailyFailureTracking() {
   const [editStatus, setEditStatus] = useState<string>('未处理')
   const [editOwner, setEditOwner] = useState<string>('')
   const [editProblemCategory, setEditProblemCategory] = useState<string[]>([])
+  const [editProblemDescription, setEditProblemDescription] = useState<string>('')
   const [editIsCiIssue, setEditIsCiIssue] = useState<'yes' | 'no' | undefined>(undefined)
-  const [editRelatedPr, setEditRelatedPr] = useState<string>('')
+  const [editDtsTicket, setEditDtsTicket] = useState<string>('')
+  const [editIntroducedPr, setEditIntroducedPr] = useState<string>('')
+  const [editFixedPr, setEditFixedPr] = useState<string>('')
   const [editNotes, setEditNotes] = useState<string>('')
   const [editProcessingTime, setEditProcessingTime] = useState<Dayjs | null>(null)
   const [editClosureTime, setEditClosureTime] = useState<Dayjs | null>(null)
   const can = usePermissions()
   const canExport = can('ci.failure.export')
   const canDelete = can('ci.failure.delete')
+  const canManageCategories = can('ci.failure.manage_categories')
   const [deletedDrawerOpen, setDeletedDrawerOpen] = useState(false)
+  const [categoryConfigOpen, setCategoryConfigOpen] = useState(false)
   const [exportRequested, setExportModalOpen] = useState(false)
   const exportModalOpen = canExport && exportRequested
   const [reuseTableColumns, setReuseTableColumns] = useState<boolean>(readStoredReuseTableCols)
@@ -294,6 +311,45 @@ function DailyFailureTracking() {
   const cancelMutation = useCancelAnalysis()
   const batchAnalyzeMutation = useBatchAnalyzeDailyFailures()
   const deleteFailuresMutation = useDeleteDailyFailures()
+  const { data: problemCategoriesData } = useDailyFailureProblemCategories(can('ci.failure.read'))
+  const updateProblemCategoriesMutation = useUpdateDailyFailureProblemCategories()
+  const configuredCategories = useMemo(
+    () => problemCategoriesData?.items ?? DEFAULT_PROBLEM_CATEGORY_ITEMS,
+    [problemCategoriesData?.items],
+  )
+  const enabledCategories = useMemo(
+    () => getEnabledProblemCategories(configuredCategories),
+    [configuredCategories],
+  )
+  const categoryMetaMap = useMemo(
+    () => buildProblemCategoryMetaMap(configuredCategories),
+    [configuredCategories],
+  )
+  const enabledCategoryOptions = useMemo(
+    () => enabledCategories.map((cat) => ({
+      value: cat.name,
+      label: cat.name,
+      color: cat.color || 'default',
+    })),
+    [enabledCategories],
+  )
+  const problemCategoryFilterOptions = useMemo(() => {
+    const enabledOpts = enabledCategories.map((cat) => ({ label: cat.name, value: cat.name }))
+    const disabledOpts = configuredCategories
+      .filter((cat) => !cat.enabled)
+      .map((cat) => ({ label: `${cat.name}（已停用）`, value: cat.name }))
+    return [...enabledOpts, ...disabledOpts, { label: '未分类', value: '__unset__' }]
+  }, [configuredCategories, enabledCategories])
+
+  const handleSaveProblemCategories = async (nextItems: DailyFailureProblemCategoryItem[]) => {
+    try {
+      await updateProblemCategoriesMutation.mutateAsync(nextItems)
+      message.success('实际问题分类配置已保存')
+      setCategoryConfigOpen(false)
+    } catch (error) {
+      message.error(responseErrorText(error) || '分类配置保存失败')
+    }
+  }
   const { data: currentUser } = useCurrentUser()
   const canUpdate = useCallback((job: DailyFailureJob) => canEditDailyFailure(can, currentUser, job), [can, currentUser])
   const [submittingJobIds, setSubmittingJobIds] = useState<Set<number>>(() => new Set())
@@ -353,8 +409,11 @@ function DailyFailureTracking() {
   const [batchStatus, setBatchStatus] = useState<string | undefined>()
   const [batchOwner, setBatchOwner] = useState<string | undefined>()
   const [batchProblemCategory, setBatchProblemCategory] = useState<string[] | undefined>()
+  const [batchProblemDescription, setBatchProblemDescription] = useState<string | undefined>()
   const [batchIsCiIssue, setBatchIsCiIssue] = useState<'yes' | 'no' | 'clear' | undefined>()
-  const [batchRelatedPr, setBatchRelatedPr] = useState<string | undefined>()
+  const [batchDtsTicket, setBatchDtsTicket] = useState<string | undefined>()
+  const [batchIntroducedPr, setBatchIntroducedPr] = useState<string | undefined>()
+  const [batchFixedPr, setBatchFixedPr] = useState<string | undefined>()
   const [batchNotes, setBatchNotes] = useState<string | undefined>()
   const [batchProcessingTime, setBatchProcessingTime] = useState<Dayjs | null | undefined>()
   const [batchClosureTime, setBatchClosureTime] = useState<Dayjs | null | undefined>()
@@ -363,8 +422,11 @@ function DailyFailureTracking() {
     setBatchStatus(undefined)
     setBatchOwner(undefined)
     setBatchProblemCategory(undefined)
+    setBatchProblemDescription(undefined)
     setBatchIsCiIssue(undefined)
-    setBatchRelatedPr(undefined)
+    setBatchDtsTicket(undefined)
+    setBatchIntroducedPr(undefined)
+    setBatchFixedPr(undefined)
     setBatchNotes(undefined)
     setBatchProcessingTime(undefined)
     setBatchClosureTime(undefined)
@@ -378,10 +440,15 @@ function DailyFailureTracking() {
     if (batchProblemCategory !== undefined) {
       update.problem_category = formatProblemCategories(batchProblemCategory)
     }
+    if (batchProblemDescription !== undefined) {
+      update.problem_description = batchProblemDescription.trim() || null
+    }
     if (batchIsCiIssue !== undefined) {
       update.is_ci_issue = batchIsCiIssue === 'yes' ? true : batchIsCiIssue === 'no' ? false : null
     }
-    if (batchRelatedPr !== undefined) update.related_pr = batchRelatedPr || null
+    if (batchDtsTicket !== undefined) update.dts_ticket = batchDtsTicket.trim() || null
+    if (batchIntroducedPr !== undefined) update.introduced_pr = batchIntroducedPr.trim() || null
+    if (batchFixedPr !== undefined) update.fixed_pr = batchFixedPr.trim() || null
     if (batchNotes !== undefined) update.notes = batchNotes || null
     if (batchProcessingTime !== undefined) {
       update.processing_time = batchProcessingTime?.toISOString() || null
@@ -412,8 +479,11 @@ function DailyFailureTracking() {
     setEditStatus(job.processing_status)
     setEditOwner(job.owner || '')
     setEditProblemCategory(parseProblemCategories(job.problem_category))
+    setEditProblemDescription(job.problem_description || '')
     setEditIsCiIssue(job.is_ci_issue === true ? 'yes' : job.is_ci_issue === false ? 'no' : undefined)
-    setEditRelatedPr(job.related_pr || '')
+    setEditDtsTicket(job.dts_ticket || '')
+    setEditIntroducedPr(job.introduced_pr || '')
+    setEditFixedPr(job.fixed_pr || job.related_pr || '')
     setEditNotes(job.notes || '')
     setEditProcessingTime(job.processing_time ? dayjs(job.processing_time) : null)
     setEditClosureTime(job.closure_time ? dayjs(job.closure_time) : null)
@@ -425,8 +495,11 @@ function DailyFailureTracking() {
       processing_status: editStatus,
       ...(canAssign ? { owner: editOwner.trim() || null } : {}),
       problem_category: formatProblemCategories(editProblemCategory),
+      problem_description: editProblemDescription.trim() || null,
       is_ci_issue: editIsCiIssue === 'yes' ? true : editIsCiIssue === 'no' ? false : null,
-      related_pr: editRelatedPr || null,
+      dts_ticket: editDtsTicket.trim() || null,
+      introduced_pr: editIntroducedPr.trim() || null,
+      fixed_pr: editFixedPr.trim() || null,
       notes: editNotes || null,
       processing_time: editProcessingTime?.toISOString() || null,
       closure_time: editClosureTime?.toISOString() || null,
@@ -702,95 +775,74 @@ function DailyFailureTracking() {
 
   const handleUpdateInlineField = async (record: DailyFailureRow, patch: InlineRowUpdates) => {
     if (!canUpdate(record)) return
-    if ('is_ci_issue' in patch) {
-      const prevDraftValue = fieldDrafts[record.id]?.is_ci_issue
-      setFieldDrafts(prev => ({
-        ...prev,
-        [record.id]: { ...prev[record.id], is_ci_issue: patch.is_ci_issue },
-      }))
-      try {
-        await updateMutation.mutateAsync({
-          jobDbId: record.id,
-          data: { is_ci_issue: patch.is_ci_issue ?? null },
-        })
-        setFieldDrafts(prev => {
-          const existing = prev[record.id]
-          if (!existing) return prev
-          const { is_ci_issue: _removed, ...rest } = existing
-          void _removed
-          if (Object.keys(rest).length === 0) {
-            const next = { ...prev }
-            delete next[record.id]
-            return next
-          }
-          return { ...prev, [record.id]: rest }
-        })
-        message.success('已保存')
-      } catch (error) {
-        setFieldDrafts(prev => {
-          const existing = prev[record.id]
-          if (!existing) return prev
-          if (prevDraftValue === undefined) {
-            const { is_ci_issue: _removed, ...rest } = existing
-            void _removed
-            const next = { ...prev }
-            if (Object.keys(rest).length === 0) delete next[record.id]
-            else next[record.id] = rest
-            return next
-          }
-          return { ...prev, [record.id]: { ...existing, is_ci_issue: prevDraftValue } }
-        })
-        message.error(responseErrorText(error) || '保存失败')
+    const entries = Object.entries(patch) as Array<
+      [keyof InlineRowUpdates, InlineRowUpdates[keyof InlineRowUpdates]]
+    >
+    if (entries.length === 0) return
+
+    const previousDraftValues = new Map<
+      keyof InlineRowUpdates,
+      InlineRowUpdates[keyof InlineRowUpdates]
+    >()
+    const requestPayload: DailyFailureUpdateRequest = {}
+    for (const [key, value] of entries) {
+      previousDraftValues.set(key, fieldDrafts[record.id]?.[key])
+      if (key === 'is_ci_issue') {
+        requestPayload.is_ci_issue = (value as boolean | null | undefined) ?? null
+      } else {
+        requestPayload[key] = (value as string | null | undefined) ?? null
       }
-      return
     }
-    if ('problem_category' in patch) {
-      const prevDraftValue = fieldDrafts[record.id]?.problem_category
-      setFieldDrafts(prev => ({
-        ...prev,
-        [record.id]: { ...prev[record.id], problem_category: patch.problem_category },
-      }))
-      try {
-        await updateMutation.mutateAsync({
-          jobDbId: record.id,
-          data: { problem_category: patch.problem_category ?? null },
-        })
-        setFieldDrafts(prev => {
-          const existing = prev[record.id]
-          if (!existing || existing.problem_category !== patch.problem_category) return prev
-          const { problem_category: _removed, ...rest } = existing
-          void _removed
-          if (Object.keys(rest).length === 0) {
-            const next = { ...prev }
-            delete next[record.id]
-            return next
-          }
-          return { ...prev, [record.id]: rest }
-        })
-        message.success('已保存')
-      } catch (error) {
-        setFieldDrafts(prev => {
-          const existing = prev[record.id]
-          if (!existing) return prev
-          if (prevDraftValue === undefined) {
-            const { problem_category: _removed, ...rest } = existing
-            void _removed
-            const next = { ...prev }
-            if (Object.keys(rest).length === 0) delete next[record.id]
-            else next[record.id] = rest
-            return next
-          }
-          return { ...prev, [record.id]: { ...existing, problem_category: prevDraftValue } }
-        })
-        message.error(responseErrorText(error) || '保存失败')
-      }
-      return
-    }
+
     setFieldDrafts(prev => ({
       ...prev,
       [record.id]: { ...prev[record.id], ...patch },
     }))
-    message.success('已更新（前端预览，待接入后端持久化）')
+    try {
+      await updateMutation.mutateAsync({
+        jobDbId: record.id,
+        data: requestPayload,
+      })
+      setFieldDrafts(prev => {
+        const existing = prev[record.id]
+        if (!existing) return prev
+        const nextRow = { ...existing }
+        for (const [key, value] of entries) {
+          if (nextRow[key] === value) {
+            delete nextRow[key]
+          }
+        }
+        if (Object.keys(nextRow).length === 0) {
+          const next = { ...prev }
+          delete next[record.id]
+          return next
+        }
+        return { ...prev, [record.id]: nextRow }
+      })
+      message.success('已保存')
+    } catch (error) {
+      setFieldDrafts(prev => {
+        const existing = prev[record.id]
+        if (!existing) return prev
+        const nextRow = { ...existing }
+        for (const [key, value] of entries) {
+          if (nextRow[key] !== value) continue
+          const prevVal = previousDraftValues.get(key)
+          if (prevVal === undefined) {
+            delete nextRow[key]
+          } else {
+            Object.assign(nextRow, { [key]: prevVal })
+          }
+        }
+        if (Object.keys(nextRow).length === 0) {
+          const next = { ...prev }
+          delete next[record.id]
+          return next
+        }
+        return { ...prev, [record.id]: nextRow }
+      })
+      message.error(responseErrorText(error) || '保存失败')
+    }
   }
 
   const groupRowIds = useMemo<GroupRowIds>(() => {
@@ -936,6 +988,8 @@ function DailyFailureTracking() {
       (record) => { void handleDeleteRows([record.id]) },
       (record, nextText) => { void handleUpdateProgress(record, nextText) },
       (record, patch) => { void handleUpdateInlineField(record, patch) },
+      enabledCategoryOptions,
+      categoryMetaMap,
       can, canUpdate, canSelect,
     )
     return allCols.filter((col) => {
@@ -944,7 +998,7 @@ function DailyFailureTracking() {
       return visibleColumnKeySet.has(String(col.key))
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pageRowSpans, groupRowIds, selectedIdSet, analysisByJobId, submittingJobIds, cancellingJobIds, visibleColumnKeySet, handleToggleGroupSelect, handleAnalyzeRow, handleCancelRow, handleOpenAnalysis, openSingleEdit, can, canUpdate, canSelect])
+  }, [pageRowSpans, groupRowIds, selectedIdSet, analysisByJobId, submittingJobIds, cancellingJobIds, visibleColumnKeySet, handleToggleGroupSelect, handleAnalyzeRow, handleCancelRow, handleOpenAnalysis, openSingleEdit, enabledCategoryOptions, categoryMetaMap, can, canUpdate, canSelect])
 
   const normalizeFilters = useCallback((values: FailureTrackingFilters): FailureTrackingFilters => ({
     branches: values.branches?.length ? values.branches : undefined,
@@ -1013,6 +1067,7 @@ function DailyFailureTracking() {
         filterCollapsed={filterCollapsed}
         setFilterCollapsed={setFilterCollapsed}
         filterFieldOptions={filterFieldOptions}
+        problemCategoryOptions={problemCategoryFilterOptions}
         applyFilters={applyFilters}
       />
 
@@ -1063,8 +1118,13 @@ function DailyFailureTracking() {
               </Button>
             )}
           </div>
-          {(canExport || canDelete) && (
+          {(canManageCategories || canExport || canDelete) && (
             <div className="ws-command-bar__end">
+              {canManageCategories && (
+                <Button size="small" icon={<TagsOutlined />} onClick={() => setCategoryConfigOpen(true)}>
+                  分类配置
+                </Button>
+              )}
               {canExport && (
                 <Button size="small" icon={<DownloadOutlined />} onClick={openExportModal}>
                   导出 Excel
@@ -1196,10 +1256,17 @@ function DailyFailureTracking() {
         setBatchStatus={setBatchStatus}
         batchProblemCategory={batchProblemCategory}
         setBatchProblemCategory={setBatchProblemCategory}
+        enabledCategories={enabledCategories}
+        batchProblemDescription={batchProblemDescription}
+        setBatchProblemDescription={setBatchProblemDescription}
         batchIsCiIssue={batchIsCiIssue}
         setBatchIsCiIssue={setBatchIsCiIssue}
-        batchRelatedPr={batchRelatedPr}
-        setBatchRelatedPr={setBatchRelatedPr}
+        batchDtsTicket={batchDtsTicket}
+        setBatchDtsTicket={setBatchDtsTicket}
+        batchIntroducedPr={batchIntroducedPr}
+        setBatchIntroducedPr={setBatchIntroducedPr}
+        batchFixedPr={batchFixedPr}
+        setBatchFixedPr={setBatchFixedPr}
         batchNotes={batchNotes}
         setBatchNotes={setBatchNotes}
       />
@@ -1220,13 +1287,31 @@ function DailyFailureTracking() {
         setEditStatus={setEditStatus}
         editProblemCategory={editProblemCategory}
         setEditProblemCategory={setEditProblemCategory}
+        enabledCategories={enabledCategories}
+        categoryMetaMap={categoryMetaMap}
+        editProblemDescription={editProblemDescription}
+        setEditProblemDescription={setEditProblemDescription}
         editIsCiIssue={editIsCiIssue}
         setEditIsCiIssue={setEditIsCiIssue}
-        editRelatedPr={editRelatedPr}
-        setEditRelatedPr={setEditRelatedPr}
+        editDtsTicket={editDtsTicket}
+        setEditDtsTicket={setEditDtsTicket}
+        editIntroducedPr={editIntroducedPr}
+        setEditIntroducedPr={setEditIntroducedPr}
+        editFixedPr={editFixedPr}
+        setEditFixedPr={setEditFixedPr}
         editNotes={editNotes}
         setEditNotes={setEditNotes}
       />
+
+      {canManageCategories && (
+        <DailyFailureCategoryConfigModal
+          open={categoryConfigOpen}
+          items={configuredCategories}
+          saving={updateProblemCategoriesMutation.isPending}
+          onSave={handleSaveProblemCategories}
+          onCancel={() => setCategoryConfigOpen(false)}
+        />
+      )}
 
       {canDelete && (
         <DailyFailureDeletedDrawer

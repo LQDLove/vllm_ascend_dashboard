@@ -393,9 +393,13 @@ class DailyFailureRecord(Base):
     closure_time = Column(TIMESTAMP)
     # 人工处理状态
     processing_status = Column(String(20), default="未处理", index=True)
-    problem_category = Column(String(50))  # 问题分类
+    problem_category = Column(String(255))  # 问题分类（逗号分隔多选，支持自定义分类）
+    problem_description = Column(Text)  # 问题描述
     is_ci_issue = Column(Boolean, nullable=True, index=True)  # 是否为 CI 问题导致失败（AI 回填 + 人工可修改）
-    related_pr = Column(String(20))  # 关联 PR 号
+    dts_ticket = Column(String(255))  # DTS 单号或链接
+    introduced_pr = Column(String(255))  # 引入 PR
+    fixed_pr = Column(String(255))  # 修复 PR
+    related_pr = Column(String(20))  # 关联 PR 号（兼容旧字段，与 fixed_pr 同步）
     notes = Column(Text)
     updated_by = Column(String(50))
     status_updated_at = Column(TIMESTAMP)

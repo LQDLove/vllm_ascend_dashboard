@@ -1515,7 +1515,7 @@ class CIDailyReportBuilder:
                 is_ci_issue=rec.is_ci_issue,
                 error_line=error_line,
                 analysis=analysis,
-                related_pr=rec.related_pr,
+                related_pr=getattr(rec, "fixed_pr", None) or rec.related_pr,
                 processing_status=rec.processing_status or "未处理",
                 notes=rec.notes,
                 github_url=rec.github_job_url,

@@ -131,8 +131,12 @@ def test_member_defaults_allow_overview_metrics_selected_summaries_and_single_fa
         "GET /api/v1/daily-pipeline/overview",
         "GET /api/v1/ci/daily-failures",
         "GET /api/v1/ci/daily-failures/paginated",
+        "GET /api/v1/ci/daily-failures/problem-categories",
         "PUT /api/v1/ci/daily-failures/{record_id}/status",
     }
+    assert "ci.failure.manage_categories" not in member
+    assert "ci.failure.manage_categories" in builtin_permissions("admin")
+    assert "ci.failure.manage_categories" in builtin_permissions("super_admin")
     assert not guard.allows(member - {"ci.failure.read"}, "ci.failure.update_all")
     assert not guard.allows(member - {"ci.failure.update"}, "ci.failure.update_all")
 
