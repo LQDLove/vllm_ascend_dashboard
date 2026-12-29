@@ -47,6 +47,7 @@ from infrastructure.persistence.models import (
 from infrastructure.persistence.run_attempts import (
     extract_run_attempt,
     is_current_run_attempt,
+    resolve_effective_jobs_by_run,
 )
 
 logger = logging.getLogger(__name__)
@@ -671,7 +672,12 @@ class CIDailyReportBuilder:
             rec_run = run_by_id.get(rec.run_id)
             if rec_run and rec_run.branch:
                 rerun_keys.add((rec.workflow_name, rec.job_name, rec_run.branch))
-        for job in jobs:
+        effective_window_jobs = resolve_effective_jobs_by_run(
+            jobs,
+            attempt_by_run=attempt_by_run,
+            job_attempts=job_attempts,
+        )
+        for job in effective_window_jobs:
             if self._is_job_soft_deleted(job, deleted_run_ids, deleted_job_ids, deleted_job_names):
                 continue
             if _classify_conclusion(job.conclusion) != "failed" or _is_infra_job_name(job.job_name):
@@ -680,10 +686,6 @@ class CIDailyReportBuilder:
                 continue
             run = run_by_id.get(job.run_id)
             if run is not None and _classify_run_category(run) == "PR":
-                continue
-            if run is not None and not self._is_job_current_attempt(
-                job, attempt_by_run.get(job.run_id), job_attempts
-            ):
                 continue
             rerun_keys.add((job.workflow_name, job.job_name, (run.branch if run else "main") or "main"))
         rerun_runs_by_id: dict[int, CIResult] = {}
@@ -709,11 +711,20 @@ class CIDailyReportBuilder:
                 )).scalars().all()
             )
         all_runs = runs + extra_runs
+        all_attempt_by_run = {
+            **attempt_by_run,
+            **{r.run_id: extract_run_attempt(r.data) for r in extra_runs if r.run_id},
+        }
         job_ids = {j.job_id for j in jobs if j.job_id}
         all_jobs = jobs + [j for j in rerun_jobs if j.job_id not in job_ids]
+        effective_all_jobs = resolve_effective_jobs_by_run(
+            all_jobs,
+            attempt_by_run=all_attempt_by_run,
+            job_attempts=job_attempts,
+        )
         failed_non_infra_jobs = [
             j
-            for j in all_jobs
+            for j in effective_all_jobs
             if not self._is_job_soft_deleted(j, deleted_run_ids, deleted_job_ids, deleted_job_names)
             and _classify_conclusion(j.conclusion) == "failed"
             and not _is_infra_job_name(j.job_name)
@@ -1359,10 +1370,16 @@ class CIDailyReportBuilder:
         del_jids = deleted_job_ids or set()
         del_jnames = deleted_job_names or set()
         run_by_id = {r.run_id: r for r in runs}
+        attempt_by_run = {rid: extract_run_attempt(run.data) for rid, run in run_by_id.items()}
         job_by_key = {(j.run_id, j.job_id): j for j in jobs if j.job_id}
+        effective_jobs = resolve_effective_jobs_by_run(
+            jobs,
+            attempt_by_run=attempt_by_run,
+            job_attempts=job_attempts,
+        )
         failed_jobs = [
             job
-            for job in jobs
+            for job in effective_jobs
             if not self._is_job_soft_deleted(job, del_runs, del_jids, del_jnames)
             and _classify_conclusion(job.conclusion) == "failed"
             and not _is_infra_job_name(job.job_name)
@@ -1443,6 +1460,7 @@ class CIDailyReportBuilder:
 
         items: list[dict[str, Any]] = []
         seen_run_job: set[tuple[int, int | None]] = set()
+        seen_run_job_name: set[tuple[int, str]] = set()
         seen_run: set[int] = set()
 
         # 1) Materialized daily-failure records (authoritative source aligned with 每日失败追踪).
@@ -1524,19 +1542,19 @@ class CIDailyReportBuilder:
             ))
             if rec.job_id:
                 seen_run_job.add((rec.run_id, rec.job_id))
+            if rec.run_id and rec.job_name:
+                seen_run_job_name.add((rec.run_id, rec.job_name))
             seen_run.add(rec.run_id)
 
         # 2) Fallback: non-PR, non-infra failed jobs not yet materialized in daily_failure_records.
         for job in failed_jobs:
             if job.job_id and (job.run_id, job.job_id) in seen_run_job:
                 continue
+            if job.run_id and job.job_name and (job.run_id, job.job_name) in seen_run_job_name:
+                continue
             run = run_by_id.get(job.run_id)
             if run is not None and _classify_run_category(run) == "PR":
                 continue
-            if run is not None:
-                run_attempt = extract_run_attempt(run.data)
-                if not self._is_job_current_attempt(job, run_attempt, job_attempts):
-                    continue
             job_ts = job.started_at or job.completed_at or (run.started_at if run else None)
             if not request.all_time and not _within_window(job_ts, request.start_utc, request.end_utc):
                 continue
@@ -2441,17 +2459,18 @@ class CIDailyReportBuilder:
             and (tracked_run_ids is None or r.run_id in tracked_run_ids)
         }
         attempt_by_run = {rid: extract_run_attempt(run.data) for rid, run in run_by_id.items()}
+        effective_jobs = resolve_effective_jobs_by_run(
+            (job for job in jobs if job.run_id in run_by_id),
+            attempt_by_run=attempt_by_run,
+            job_attempts=job_attempts,
+        )
 
         passed = 0
         failed = 0
-        for job in jobs:
-            if job.run_id not in run_by_id:
-                continue
+        for job in effective_jobs:
             if self._is_job_soft_deleted(job, del_runs, del_jids, del_jnames):
                 continue
             if _is_infra_job_name(job.job_name):
-                continue
-            if not self._is_job_current_attempt(job, attempt_by_run.get(job.run_id), job_attempts):
                 continue
             concl = (job.conclusion or "").lower()
             if concl == "success":
@@ -2975,17 +2994,16 @@ class CIDailyReportBuilder:
                     trend_jobs.append(job)
                     if job.job_id is not None:
                         trend_job_attempts[job.job_id] = _parse_attempt_scalar(raw_attempt)
-            for job in trend_jobs:
+            effective_trend_jobs = resolve_effective_jobs_by_run(
+                trend_jobs,
+                attempt_by_run=trend_attempt_by_run,
+                job_attempts=trend_job_attempts,
+            )
+            for job in effective_trend_jobs:
                 run = trend_tracked_run_by_id.get(job.run_id)
                 if run is None or _is_infra_job_name(job.job_name):
                     continue
                 if self._is_job_soft_deleted(job, del_runs, del_jids, del_jnames):
-                    continue
-                if not self._is_job_current_attempt(
-                    job,
-                    trend_attempt_by_run.get(job.run_id),
-                    trend_job_attempts,
-                ):
                     continue
                 ts = job.started_at or run.started_at
                 if not ts:
@@ -2996,6 +3014,8 @@ class CIDailyReportBuilder:
                     cb["passed"] += 1
                 else:
                     cb["failed"] += 1
+        else:
+            effective_trend_jobs = []
 
         start_date_str = start_date.strftime("%Y-%m-%d")
         end_date_str = end_date.strftime("%Y-%m-%d")
@@ -3014,25 +3034,24 @@ class CIDailyReportBuilder:
             seen_run_job: set[tuple[int, int | None]] = {
                 (rec.run_id, rec.job_id) for rec in trend_failures if rec.job_id
             }
+            seen_run_job_name: set[tuple[int, str]] = {
+                (rec.run_id, rec.job_name) for rec in trend_failures if rec.run_id and rec.job_name
+            }
             seen_run: set[int] = {rec.run_id for rec in trend_failures if rec.run_id}
             candidate_fallback_jobs: list[CIJob] = []
-            for job in trend_jobs:
+            for job in effective_trend_jobs:
                 if self._is_job_soft_deleted(job, del_runs, del_jids, del_jnames):
                     continue
                 if _classify_conclusion(job.conclusion) != "failed" or _is_infra_job_name(job.job_name):
                     continue
                 if job.job_id and (job.run_id, job.job_id) in seen_run_job:
                     continue
+                if job.run_id and job.job_name and (job.run_id, job.job_name) in seen_run_job_name:
+                    continue
                 if not job.job_id and job.run_id in seen_run:
                     continue
                 run = trend_tracked_run_by_id.get(job.run_id)
                 if run is not None and _classify_run_category(run) == "PR":
-                    continue
-                if run is not None and not self._is_job_current_attempt(
-                    job,
-                    trend_attempt_by_run.get(job.run_id),
-                    trend_job_attempts,
-                ):
                     continue
                 job_ts = job.started_at or job.completed_at or (run.started_at if run else None)
                 if not _within_window(job_ts, trend_start_utc, trend_end_utc):
