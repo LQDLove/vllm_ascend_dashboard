@@ -6,6 +6,7 @@ from image_build_monitor.analysis_service import (
     build_analysis_prompt,
     parse_image_build_output,
 )
+from image_build_monitor.dsh_tools import AUDIT_PROCESS
 from image_build_monitor.email_template import render_alert_email
 from image_build_monitor.registry_sources import (
     BLUE_SWR_REPO,
@@ -285,6 +286,10 @@ def _email_context():
         stuck_threshold_minutes=180,
     )
     return wf, target
+
+
+def test_image_build_mcp_audit_process_fits_column():
+    assert len(AUDIT_PROCESS) <= 16
 
 
 def test_alert_email_missing_has_clear_time_and_links():
