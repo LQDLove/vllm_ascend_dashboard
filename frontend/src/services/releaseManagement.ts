@@ -976,11 +976,16 @@ export const exportSyncPdf = async (taskId: number): Promise<Blob> => {
   return response.data as Blob
 }
 
-export const getOverview = async (workflowIds: number[] | null, daysBack = 30) => {
+export const getOverview = async (
+  workflowIds: number[] | null,
+  daysBack = 30,
+  branch: string | null = null,
+) => {
   const response = await api.get<OverviewData>('/release-management/overview', {
     params: {
       workflow_ids: workflowIds ? workflowIds.join(',') : undefined,
       days_back: daysBack,
+      branch: branch || undefined,
     },
   })
   return response.data

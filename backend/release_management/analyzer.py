@@ -56,7 +56,10 @@ class ReleaseAnalyzer:
         self.db = db
 
     async def get_overview(
-        self, workflow_ids: list[int], days_back: int = 30
+        self,
+        workflow_ids: list[int],
+        days_back: int = 30,
+        branch: str | None = None,
     ) -> dict[str, Any]:
         """获取看板概览数据"""
         since = datetime.now(UTC) - timedelta(days=days_back)
@@ -69,6 +72,8 @@ class ReleaseAnalyzer:
             )
             .order_by(ReleaseBuildRun.created_at_remote.desc())
         )
+        if branch:
+            stmt = stmt.where(ReleaseBuildRun.branch == branch)
         result = await self.db.execute(stmt)
         runs = list(result.scalars().all())
 
@@ -82,6 +87,8 @@ class ReleaseAnalyzer:
             .join(ReleaseBuildRun, ReleaseBuildGroup.run_id == ReleaseBuildRun.id)
             .where(ReleaseBuildRun.workflow_id.in_(workflow_ids))
         )
+        if branch:
+            groups_stmt = groups_stmt.where(ReleaseBuildRun.branch == branch)
         groups_result = await self.db.execute(groups_stmt)
         groups = list(groups_result.scalars().all())
 

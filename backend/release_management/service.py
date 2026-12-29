@@ -97,7 +97,10 @@ class ReleaseManagementService:
     # --- Overview & data ---
 
     async def get_overview(
-        self, workflow_ids: list[int] | None = None, days_back: int = 30
+        self,
+        workflow_ids: list[int] | None = None,
+        days_back: int = 30,
+        branch: str | None = None,
     ) -> dict[str, Any]:
         if not workflow_ids:
             wf_result = await self.db.execute(
@@ -108,7 +111,9 @@ class ReleaseManagementService:
         if not workflow_ids:
             return self.analyzer._empty_overview()
 
-        return await self.analyzer.get_overview(workflow_ids, days_back=days_back)
+        return await self.analyzer.get_overview(
+            workflow_ids, days_back=days_back, branch=branch
+        )
 
     async def get_runs(self, **kwargs) -> dict[str, Any]:
         workflow_ids = kwargs.pop("workflow_ids", None)

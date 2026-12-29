@@ -852,6 +852,7 @@ interface ThirdPartyTabProps {
   onWorkflowChange?: (id: number | undefined) => void
   onBranchChange?: (branch: string | undefined) => void
   subtabRequest?: { key: string; seq: number } | null
+  selectedBranch?: string | null
 }
 
 function CategoryComponentTable({
@@ -1427,6 +1428,7 @@ function ThirdPartyTab({
   onWorkflowChange,
   onBranchChange,
   subtabRequest,
+  selectedBranch,
 }: ThirdPartyTabProps) {
   const can = usePermissions()
   const canEditBaseline = can('release.baseline')
@@ -1457,6 +1459,11 @@ function ThirdPartyTab({
   }, [branch, onBranchChange])
   const [sharedBranches, setSharedBranches] = useState<ThirdPartyBranchInfo[]>([])
   const [sharedBranchSource, setSharedBranchSource] = useState('')
+  useEffect(() => {
+    if (selectedBranch && sharedBranches.some((item) => item.name === selectedBranch)) {
+      setBranch((prev) => (prev === selectedBranch ? prev : selectedBranch))
+    }
+  }, [selectedBranch, sharedBranches])
   const [runs, setRuns] = useState<ThirdPartyRunItem[]>([])
   const [runsLoading, setRunsLoading] = useState(false)
   const [selectedRunId, setSelectedRunId] = useState<number | undefined>()

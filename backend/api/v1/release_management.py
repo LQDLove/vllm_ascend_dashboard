@@ -720,10 +720,13 @@ async def get_overview(
     current_user: CurrentUser,
     workflow_ids: str = Query(None, description="逗号分隔的 workflow ID 列表"),
     days_back: int = Query(30, ge=1, le=365),
+    branch: str | None = Query(None),
 ):
     ids = [int(x.strip()) for x in workflow_ids.split(",") if x.strip()] if workflow_ids else None
     svc = ReleaseManagementService(db, _make_github())
-    return await svc.get_overview(workflow_ids=ids, days_back=days_back)
+    return await svc.get_overview(
+        workflow_ids=ids, days_back=days_back, branch=branch
+    )
 
 
 @router.get("/release-management/runs")
