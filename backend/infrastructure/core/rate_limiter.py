@@ -2,16 +2,35 @@ import logging
 import time
 from collections import defaultdict
 
+from infrastructure.core.config import settings
+
 logger = logging.getLogger(__name__)
 
 _rate_store: dict[str, list[float]] = defaultdict(list)
 
 RATE_LIMITS = {
-    "register": {"max_requests": 5, "window_seconds": 3600},
-    "login": {"max_requests": 10, "window_seconds": 300},
-    "oauth_authorize": {"max_requests": 20, "window_seconds": 300},
-    "oauth_callback": {"max_requests": 20, "window_seconds": 300},
+    "register": {"max_requests": 30, "window_seconds": 3600},
+    "login": {"max_requests": 30, "window_seconds": 300},
+    "oauth_authorize": {"max_requests": 120, "window_seconds": 300},
+    "oauth_callback": {"max_requests": 120, "window_seconds": 300},
 }
+
+_SETTINGS_MAX_OVERRIDE = {
+    "register": "AUTH_RATE_LIMIT_REGISTER_MAX",
+    "login": "AUTH_RATE_LIMIT_LOGIN_MAX",
+    "oauth_authorize": "AUTH_RATE_LIMIT_OAUTH_MAX",
+    "oauth_callback": "AUTH_RATE_LIMIT_OAUTH_MAX",
+}
+
+
+def _resolve_max_requests(action: str, default_max: int) -> int:
+    attr = _SETTINGS_MAX_OVERRIDE.get(action)
+    if not attr:
+        return default_max
+    raw = getattr(settings, attr, None)
+    if isinstance(raw, int) and raw > 0:
+        return raw
+    return default_max
 
 
 def check_rate_limit(ip_address: str, action: str) -> None:
@@ -21,7 +40,7 @@ def check_rate_limit(ip_address: str, action: str) -> None:
     key = f"{ip_address}:{action}"
     now = time.time()
     window = config["window_seconds"]
-    max_req = config["max_requests"]
+    max_req = _resolve_max_requests(action, config["max_requests"])
     _purge_expired(now)
     timestamps = _rate_store[key]
     timestamps[:] = [t for t in timestamps if now - t < window]

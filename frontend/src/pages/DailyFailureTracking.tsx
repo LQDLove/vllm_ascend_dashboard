@@ -32,13 +32,17 @@ import {
   useCancelAnalysis,
   useFailureAnalysisList,
 } from '../hooks/useFailureAnalysis'
+import { useCurrentDay } from '../hooks/useCurrentDay'
 import { useCurrentUser } from '../hooks/useCurrentUser'
 import type { FailureAnalysis } from '../services/failureAnalysis'
 import { CIAnalysisDrawer } from '../components/CIAnalysisDrawer'
+import type { CIDatePreset } from '../components/CIDateRefreshBar'
 import {
+  dateFilterModeToPreset,
   getDateRangeForMode,
   getInitialCustomDateRange,
   getInitialDateFilterMode,
+  presetToDateFilterMode,
   type DateFilterMode,
 } from '../components/workflowDateRanges'
 import type {
@@ -104,7 +108,7 @@ function DailyFailureTracking() {
   const [customDateRange, setCustomDateRange] = useState<[Dayjs | null, Dayjs | null] | null>(() => (
     getInitialCustomDateRange(savedPreferences, initialDateFilterMode)
   ))
-  const [currentDay, setCurrentDay] = useState(() => dayjs().format('YYYY-MM-DD'))
+  const { currentDay, syncCurrentDay } = useCurrentDay()
   const [filterForm] = useState(() => ({ ref: { current: undefined as ProFormInstance<FailureTrackingFilters> | undefined } }))
   const [filters, setFilters] = useState<FailureTrackingFilters>({})
   const [filterCollapsed, setFilterCollapsed] = useState(true)
@@ -206,14 +210,6 @@ function DailyFailureTracking() {
     root.addEventListener('wheel', handleWheel, { passive: false })
     return () => root.removeEventListener('wheel', handleWheel)
   }, [getScrollContainer])
-
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      const nextDay = dayjs().format('YYYY-MM-DD')
-      setCurrentDay((previousDay) => previousDay === nextDay ? previousDay : nextDay)
-    }, 60_000)
-    return () => window.clearInterval(timer)
-  }, [])
 
   const dateRange = useMemo(
     () => dateFilterMode === 'custom' ? customDateRange : getDateRangeForMode(dateFilterMode, dayjs(currentDay)),
@@ -1024,33 +1020,39 @@ function DailyFailureTracking() {
     }
   }, [currentPage, filters, normalizeFilters, refetchPage])
 
+  const handlePresetSelect = (preset: CIDatePreset) => {
+    const todayNow = syncCurrentDay()
+    const nextMode = presetToDateFilterMode(preset)
+    const unchanged = currentPage === 1 && dateFilterMode === nextMode && todayNow === currentDay
+    setCurrentPage(1)
+    setDateFilterMode(nextMode)
+    setCustomDateRange(null)
+    if (unchanged) {
+      void refetchPage()
+    }
+  }
+
   const handleDateChange = (nextStart: Dayjs | null, nextEnd: Dayjs | null) => {
+    if (!nextStart && !nextEnd) {
+      handlePresetSelect('all')
+      return
+    }
     const nextStartStr = nextStart?.format('YYYY-MM-DD')
     const nextEndStr = nextEnd?.format('YYYY-MM-DD')
-    const unchanged = currentPage === 1 && nextStartStr === startDate && nextEndStr === endDate
+    const unchanged = currentPage === 1
+      && dateFilterMode === 'custom'
+      && nextStartStr === startDate
+      && nextEndStr === endDate
     setCurrentPage(1)
-    if (!nextStart && !nextEnd) {
-      setCustomDateRange(null)
-      setDateFilterMode('all')
-    } else {
-      setDateFilterMode('custom')
-      setCustomDateRange([nextStart, nextEnd])
-    }
+    setDateFilterMode('custom')
+    setCustomDateRange([nextStart, nextEnd])
     if (unchanged) {
       void refetchPage()
     }
   }
 
   const handleToday = () => {
-    const today = dayjs()
-    const todayStr = today.format('YYYY-MM-DD')
-    const unchanged = currentPage === 1 && startDate === todayStr && endDate === todayStr
-    setCurrentPage(1)
-    setDateFilterMode('custom')
-    setCustomDateRange([today.startOf('day'), today.endOf('day')])
-    if (unchanged) {
-      void refetchPage()
-    }
+    handlePresetSelect('today')
   }
 
   return (
@@ -1058,6 +1060,8 @@ function DailyFailureTracking() {
       {messageContext}
       <DailyFailureFilterBar
         dateRange={dateRange}
+        activeDatePreset={dateFilterModeToPreset(dateFilterMode)}
+        handlePresetSelect={handlePresetSelect}
         handleDateChange={handleDateChange}
         handleToday={handleToday}
         visibleColumnKeys={visibleColumnKeys}

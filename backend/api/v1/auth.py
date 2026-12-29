@@ -1,6 +1,7 @@
 """
 认证 API 路由
 """
+import ipaddress
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -24,6 +25,7 @@ from contracts.schemas import (
 )
 from iam.sessions import begin_session, revoke_sessions, session_user, tokens
 from iam.store import effective_access, name_retired
+from infrastructure.core.config import settings
 from infrastructure.core.rate_limiter import check_rate_limit
 from infrastructure.core.security import (
     anonymize_ip,
@@ -55,12 +57,51 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
+def _parse_trusted_proxy_networks(
+    raw: str,
+) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+    networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+    for item in (raw or "").split(","):
+        token = item.strip()
+        if not token:
+            continue
+        try:
+            networks.append(ipaddress.ip_network(token, strict=False))
+        except ValueError:
+            logger.warning("Ignoring invalid AUTH_TRUSTED_PROXY_IPS entry")
+    return networks
+
+
+def _is_trusted_proxy_ip(
+    raw_ip: str,
+    trusted_networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network],
+) -> bool:
+    try:
+        addr = ipaddress.ip_address(raw_ip)
+    except ValueError:
+        return False
+    return any(addr in net for net in trusted_networks)
+
+
 def _client_ip(request: Request) -> str:
     forwarded = request.headers.get("X-Forwarded-For")
     if forwarded:
-        # nginx appends the actual peer address. Taking the last value prevents
-        # clients from bypassing rate limits with a forged leading entry.
-        return forwarded.split(",")[-1].strip()
+        parts = [p.strip() for p in forwarded.split(",") if p.strip()]
+        if parts:
+            trusted_networks = _parse_trusted_proxy_networks(
+                getattr(settings, "AUTH_TRUSTED_PROXY_IPS", "")
+            )
+            if trusted_networks:
+                idx = len(parts) - 1
+                while idx > 0 and _is_trusted_proxy_ip(parts[idx], trusted_networks):
+                    idx -= 1
+                return parts[idx]
+            # Container nginx appends the upstream peer IP. When an edge proxy /
+            # gateway sits in front of nginx, X-Forwarded-For is "<client>, <gateway>".
+            # Peeling AUTH_TRUSTED_PROXY_HOPS from the right resolves the real client
+            # IP without trusting a spoofed leading entry.
+            hops = max(0, int(getattr(settings, "AUTH_TRUSTED_PROXY_HOPS", 1) or 0))
+            return parts[max(0, len(parts) - 1 - hops)]
     return request.client.host if request.client else "unknown"
 
 

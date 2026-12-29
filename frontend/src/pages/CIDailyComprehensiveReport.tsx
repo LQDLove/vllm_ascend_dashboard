@@ -15,6 +15,7 @@ import {
 } from '@ant-design/icons'
 
 import { useComprehensiveReport, useWorkflowStatusRuns } from '../hooks/useCI'
+import { useCurrentDay } from '../hooks/useCurrentDay'
 import { usePermissions } from '../hooks/usePermissions'
 import {
   getWorkflowStatusCategoryLabel,
@@ -31,7 +32,6 @@ import { LoadingState, RefreshProgress } from '../components/LoadingFeedback'
 import {
   buildPresetRange,
   buildWorkflowBranchOptions,
-  detectPresetFromRange,
   filterRunsByBranch,
   truncateText,
   type DimTab,
@@ -79,20 +79,53 @@ const readStoredReportWfCategories = (): WorkflowStatusCategory[] => {
 
 function CIDailyComprehensiveReport() {
   const p = useChartPalette()
-  const initial = useMemo(() => buildPresetRange('7d'), [])
-  const [pickerValue, setPickerValue] = useState<[dayjs.Dayjs, dayjs.Dayjs] | null>(initial.range)
-  const [queryParams, setQueryParams] = useState<ReportQueryParams>({
-    start: initial.start,
-    end: initial.end,
-    allTime: false,
+  const { currentDay, syncCurrentDay } = useCurrentDay()
+  const [preset, setPreset] = useState<TimePreset>('7d')
+  const [customRange, setCustomRange] = useState<[dayjs.Dayjs, dayjs.Dayjs] | null>(null)
+  const [filterParams, setFilterParams] = useState<{
+    hardware: string | null
+    branch: string | null
+    collectRawLogs: boolean
+  }>({
     hardware: null,
     branch: null,
     collectRawLogs: false,
   })
-  const preset = useMemo(
-    () => detectPresetFromRange(pickerValue, queryParams.allTime),
-    [pickerValue, queryParams.allTime],
-  )
+  const resolvedWindow = useMemo<{
+    range: [dayjs.Dayjs, dayjs.Dayjs] | null
+    start: string | null
+    end: string | null
+    allTime: boolean
+  }>(() => {
+    if (preset === 'all') {
+      return { range: null, start: null, end: null, allTime: true }
+    }
+    if (preset === 'custom') {
+      if (!customRange) return { range: null, start: null, end: null, allTime: true }
+      return {
+        range: customRange,
+        start: customRange[0].format('YYYY-MM-DD HH:mm:ss'),
+        end: customRange[1].format('YYYY-MM-DD HH:mm:ss'),
+        allTime: false,
+      }
+    }
+    const built = buildPresetRange(preset, dayjs(currentDay))
+    return {
+      range: built.range,
+      start: built.start,
+      end: built.end,
+      allTime: false,
+    }
+  }, [currentDay, customRange, preset])
+  const pickerValue = resolvedWindow.range
+  const queryParams = useMemo<ReportQueryParams>(() => ({
+    start: resolvedWindow.start,
+    end: resolvedWindow.end,
+    allTime: resolvedWindow.allTime,
+    hardware: filterParams.hardware,
+    branch: filterParams.branch,
+    collectRawLogs: filterParams.collectRawLogs,
+  }), [filterParams, resolvedWindow])
   const canViewWorkflows = usePermissions()('ci.workflow.read')
   const [preferredTrend, setTrendMode] = useState<TrendMode>(readStoredReportTrendMode)
   const trendMode = preferredTrend === 'duration' && !canViewWorkflows ? 'failures' : preferredTrend
@@ -181,27 +214,10 @@ function CIDailyComprehensiveReport() {
   )
 
   const applyPreset = (nextPreset: Exclude<TimePreset, 'custom'>) => {
-    if (nextPreset === 'all') {
-      const unchanged = queryParams.allTime && !queryParams.start && !queryParams.end
-      setPickerValue(null)
-      setQueryParams((prev) => ({
-        ...prev,
-        start: null,
-        end: null,
-        allTime: true,
-      }))
-      if (unchanged) void refetch()
-      return
-    }
-    const built = buildPresetRange(nextPreset)
-    const unchanged = !queryParams.allTime && queryParams.start === built.start && queryParams.end === built.end
-    setPickerValue(built.range)
-    setQueryParams((prev) => ({
-      ...prev,
-      start: built.start,
-      end: built.end,
-      allTime: false,
-    }))
+    const todayNow = syncCurrentDay()
+    const unchanged = preset === nextPreset && todayNow === currentDay
+    setPreset(nextPreset)
+    setCustomRange(null)
     if (unchanged) void refetch()
   }
 
@@ -211,14 +227,9 @@ function CIDailyComprehensiveReport() {
       const end = values[1].endOf('day')
       const startStr = start.format('YYYY-MM-DD HH:mm:ss')
       const endStr = end.format('YYYY-MM-DD HH:mm:ss')
-      const unchanged = !queryParams.allTime && queryParams.start === startStr && queryParams.end === endStr
-      setPickerValue([start, end])
-      setQueryParams((prev) => ({
-        ...prev,
-        start: startStr,
-        end: endStr,
-        allTime: false,
-      }))
+      const unchanged = preset === 'custom' && queryParams.start === startStr && queryParams.end === endStr
+      setPreset('custom')
+      setCustomRange([start, end])
       if (unchanged) void refetch()
     } else {
       applyPreset('all')
@@ -408,7 +419,7 @@ function CIDailyComprehensiveReport() {
               value={queryParams.hardware ?? 'all'}
               style={{ width: 118 }}
               onChange={(v) => {
-                setQueryParams((prev) => ({ ...prev, hardware: v === 'all' ? null : v }))
+                setFilterParams((prev) => ({ ...prev, hardware: v === 'all' ? null : v }))
               }}
             />
             <Select
@@ -417,7 +428,7 @@ function CIDailyComprehensiveReport() {
               style={{ width: 146 }}
               onChange={(v) => {
                 setWfBranch('all')
-                setQueryParams((prev) => ({ ...prev, branch: v === 'all' ? null : v }))
+                setFilterParams((prev) => ({ ...prev, branch: v === 'all' ? null : v }))
               }}
             />
           </div>
@@ -426,9 +437,12 @@ function CIDailyComprehensiveReport() {
             <Button
               icon={<ReloadOutlined spin={isFetching || (trendMode === 'duration' && durationLoading)} />}
               onClick={() => {
-                void refetch()
-                if (trendMode === 'duration') {
-                  void refetchDurationRuns()
+                const nextDay = syncCurrentDay()
+                if (nextDay === currentDay) {
+                  void refetch()
+                  if (trendMode === 'duration') {
+                    void refetchDurationRuns()
+                  }
                 }
               }}
             >

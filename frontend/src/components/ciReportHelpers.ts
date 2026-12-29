@@ -27,26 +27,29 @@ export const CATEGORY_COLORS: Record<string, string> = {
 export function detectPresetFromRange(
   range: [dayjs.Dayjs, dayjs.Dayjs] | null,
   allTime: boolean,
+  baseDate = dayjs(),
 ): TimePreset {
   if (allTime || !range) return 'all'
   const [start, end] = range
-  const today = dayjs()
-  if (end.isSame(today, 'day')) {
-    if (start.isSame(today, 'day')) return 'today'
-    if (start.isSame(today.subtract(6, 'day'), 'day')) return '7d'
-    if (start.isSame(today.subtract(29, 'day'), 'day')) return '30d'
+  if (end.isSame(baseDate, 'day')) {
+    if (start.isSame(baseDate, 'day')) return 'today'
+    if (start.isSame(baseDate.subtract(6, 'day'), 'day')) return '7d'
+    if (start.isSame(baseDate.subtract(29, 'day'), 'day')) return '30d'
   }
   return 'custom'
 }
 
-export function buildPresetRange(preset: Exclude<TimePreset, 'custom' | 'all'>): {
+export function buildPresetRange(
+  preset: Exclude<TimePreset, 'custom' | 'all'>,
+  baseDate = dayjs(),
+): {
   range: [dayjs.Dayjs, dayjs.Dayjs]
   start: string
   end: string
 } {
-  const end = dayjs().endOf('day')
+  const end = baseDate.endOf('day')
   const days = preset === 'today' ? 0 : preset === '7d' ? 6 : 29
-  const start = dayjs().subtract(days, 'day').startOf('day')
+  const start = baseDate.subtract(days, 'day').startOf('day')
   return {
     range: [start, end],
     start: start.format('YYYY-MM-DD HH:mm:ss'),

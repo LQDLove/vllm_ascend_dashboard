@@ -8,11 +8,12 @@ export type CIDatePreset = 'today' | '7d' | '30d' | 'all'
 export interface CIDateRefreshBarProps {
   startDate: Dayjs | null
   endDate: Dayjs | null
+  activePreset?: CIDatePreset | 'custom'
   onStartChange?: (value: Dayjs | null) => void
   onEndChange?: (value: Dayjs | null) => void
   onRangeChange?: (start: Dayjs | null, end: Dayjs | null) => void
   onPresetSelect?: (preset: CIDatePreset) => void
-  onToday: () => void
+  onToday?: () => void
   onAll?: () => void
   onRefresh?: () => void
   refreshLoading?: boolean
@@ -29,6 +30,7 @@ export interface CIDateRefreshBarProps {
 export function CIDateRefreshBar({
   startDate,
   endDate,
+  activePreset,
   onStartChange,
   onEndChange,
   onRangeChange,
@@ -49,20 +51,34 @@ export function CIDateRefreshBar({
   const today = dayjs()
   const start7d = today.subtract(6, 'day')
   const start30d = today.subtract(29, 'day')
-  const isAllActive = Boolean(onAll) && !startDate && !endDate
-  const isTodayActive = Boolean(
-    startDate && endDate && startDate.isSame(today, 'day') && endDate.isSame(today, 'day'),
-  )
-  const is7dActive = Boolean(
-    startDate && endDate && startDate.isSame(start7d, 'day') && endDate.isSame(today, 'day'),
-  )
-  const is30dActive = Boolean(
-    startDate && endDate && startDate.isSame(start30d, 'day') && endDate.isSame(today, 'day'),
-  )
+  const hasExplicitPreset = activePreset !== undefined
+  const showAllButton = Boolean(onAll || onPresetSelect)
+  const isAllActive = hasExplicitPreset
+    ? activePreset === 'all'
+    : Boolean(onAll) && !startDate && !endDate
+  const isTodayActive = hasExplicitPreset
+    ? activePreset === 'today'
+    : Boolean(
+        startDate && endDate && startDate.isSame(today, 'day') && endDate.isSame(today, 'day'),
+      )
+  const is7dActive = hasExplicitPreset
+    ? activePreset === '7d'
+    : Boolean(
+        startDate && endDate && startDate.isSame(start7d, 'day') && endDate.isSame(today, 'day'),
+      )
+  const is30dActive = hasExplicitPreset
+    ? activePreset === '30d'
+    : Boolean(
+        startDate && endDate && startDate.isSame(start30d, 'day') && endDate.isSame(today, 'day'),
+      )
 
   const handleRangeChange = (values: [Dayjs | null, Dayjs | null] | null) => {
     const nextStart = values?.[0] ? values[0].startOf('day') : null
     const nextEnd = values?.[1] ? values[1].endOf('day') : null
+    if (!nextStart && !nextEnd && onPresetSelect) {
+      onPresetSelect('all')
+      return
+    }
     if (onRangeChange) {
       onRangeChange(nextStart, nextEnd)
       return
@@ -107,8 +123,11 @@ export function CIDateRefreshBar({
           className={`ci-date-quick-btn${isTodayActive ? ' is-active' : ''}`}
           aria-pressed={isTodayActive}
           onClick={() => {
-            onPresetSelect?.('today')
-            onToday()
+            if (onPresetSelect) {
+              onPresetSelect('today')
+              return
+            }
+            onToday?.()
           }}
         >
           今天
@@ -119,7 +138,10 @@ export function CIDateRefreshBar({
           className={`ci-date-quick-btn${is7dActive ? ' is-active' : ''}`}
           aria-pressed={is7dActive}
           onClick={() => {
-            onPresetSelect?.('7d')
+            if (onPresetSelect) {
+              onPresetSelect('7d')
+              return
+            }
             handleQuickDays(7)
           }}
         >
@@ -131,21 +153,27 @@ export function CIDateRefreshBar({
           className={`ci-date-quick-btn${is30dActive ? ' is-active' : ''}`}
           aria-pressed={is30dActive}
           onClick={() => {
-            onPresetSelect?.('30d')
+            if (onPresetSelect) {
+              onPresetSelect('30d')
+              return
+            }
             handleQuickDays(30)
           }}
         >
           近 30 天
         </Button>
-        {onAll && (
+        {showAllButton && (
           <Button
             size="small"
             autoInsertSpace={false}
             className={`ci-date-quick-btn${isAllActive ? ' is-active' : ''}`}
             aria-pressed={isAllActive}
             onClick={() => {
-              onPresetSelect?.('all')
-              onAll()
+              if (onPresetSelect) {
+                onPresetSelect('all')
+                return
+              }
+              onAll?.()
             }}
           >
             全部

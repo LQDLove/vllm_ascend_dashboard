@@ -38,6 +38,7 @@ import {
   useWorkflowStatusBranchCards,
   useWorkflowStatusRuns,
 } from '../hooks/useCI'
+import { useCurrentDay } from '../hooks/useCurrentDay'
 import { usePermissions } from '../hooks/usePermissions'
 import {
   getWorkflowStatusCategoryLabel,
@@ -49,6 +50,7 @@ import {
 import { getMyActionsPermission } from '../services/workflowActions'
 import { formatTimezone } from '../utils/timezone'
 import type { CIDatePreset } from './CIDateRefreshBar'
+import { getDateRangeForPreset } from './workflowDateRanges'
 import WorkflowBranchArchivesDrawer from './WorkflowBranchArchivesDrawer'
 import WorkflowBranchCardsView from './WorkflowBranchCardsView'
 import WorkflowDeletedDrawer from './WorkflowDeletedDrawer'
@@ -110,38 +112,48 @@ const parseUrlCategories = (raw: string | null): WorkflowStatusCategory[] | null
     .filter((item): item is WorkflowStatusCategory => valid.has(item))
 }
 
-const parseUrlDateRange = (params: URLSearchParams): [Dayjs | null, Dayjs | null] | null => {
+type WorkflowDatePreset = CIDatePreset | 'custom'
+
+type ParsedWorkflowDateFilter = {
+  preset: WorkflowDatePreset
+  customRange: [Dayjs | null, Dayjs | null]
+}
+
+const isValidDatePreset = (value: string | null): value is CIDatePreset => (
+  value === 'today' || value === '7d' || value === '30d' || value === 'all'
+)
+
+const parseUrlDateFilter = (params: URLSearchParams): ParsedWorkflowDateFilter | null => {
+  const preset = params.get('preset')
+  if (isValidDatePreset(preset)) {
+    return { preset, customRange: [null, null] }
+  }
   const startRaw = params.get('start')
   const endRaw = params.get('end')
   if (startRaw || endRaw) {
     const start = startRaw ? dayjs(startRaw) : null
     const end = endRaw ? dayjs(endRaw) : null
-    return [
-      start && start.isValid() ? start.startOf('day') : null,
-      end && end.isValid() ? end.endOf('day') : null,
-    ]
+    return {
+      preset: 'custom',
+      customRange: [
+        start && start.isValid() ? start.startOf('day') : null,
+        end && end.isValid() ? end.endOf('day') : null,
+      ],
+    }
   }
-  const preset = params.get('preset')
-  if (!preset) return null
-  const today = dayjs()
-  if (preset === 'today') return [today.startOf('day'), today.endOf('day')]
-  if (preset === '7d') return [today.subtract(6, 'day').startOf('day'), today.endOf('day')]
-  if (preset === '30d') return [today.subtract(29, 'day').startOf('day'), today.endOf('day')]
-  if (preset === 'all') return [null, null]
   return null
 }
 
-const readStoredDateRange = (): [Dayjs | null, Dayjs | null] => {
-  if (typeof window === 'undefined') return [null, null]
+const readStoredDateFilter = (): ParsedWorkflowDateFilter => {
+  if (typeof window === 'undefined') return { preset: 'all', customRange: [null, null] }
   try {
     const preset = window.localStorage.getItem(DATE_PRESET_STORAGE_KEY)
-    const today = dayjs()
-    if (preset === 'today') return [today.startOf('day'), today.endOf('day')]
-    if (preset === '7d') return [today.subtract(6, 'day').startOf('day'), today.endOf('day')]
-    if (preset === '30d') return [today.subtract(29, 'day').startOf('day'), today.endOf('day')]
-    return [null, null]
+    if (isValidDatePreset(preset)) {
+      return { preset, customRange: [null, null] }
+    }
+    return { preset: 'all', customRange: [null, null] }
   } catch {
-    return [null, null]
+    return { preset: 'all', customRange: [null, null] }
   }
 }
 
@@ -208,9 +220,16 @@ export default function WorkflowStatusPanel() {
     if (typeof window === 'undefined') return 'list'
     return window.localStorage.getItem(VIEW_MODE_STORAGE_KEY) === 'branch' ? 'branch' : 'list'
   })
-  const [dateRange, setDateRange] = useState<[Dayjs | null, Dayjs | null]>(() => (
-    parseUrlDateRange(searchParams) ?? readStoredDateRange()
+  const [initialDateFilter] = useState<ParsedWorkflowDateFilter>(() => (
+    parseUrlDateFilter(searchParams) ?? readStoredDateFilter()
   ))
+  const [datePreset, setDatePreset] = useState<WorkflowDatePreset>(initialDateFilter.preset)
+  const [customDateRange, setCustomDateRange] = useState<[Dayjs | null, Dayjs | null]>(initialDateFilter.customRange)
+  const { currentDay, syncCurrentDay } = useCurrentDay()
+  const dateRange = useMemo<[Dayjs | null, Dayjs | null]>(() => {
+    if (datePreset === 'custom') return customDateRange
+    return getDateRangeForPreset(datePreset, dayjs(currentDay)) ?? [null, null]
+  }, [currentDay, customDateRange, datePreset])
   const [categories, setCategories] = useState<WorkflowStatusCategory[]>(() => (
     parseUrlCategories(searchParams.get('categories')) ?? readStoredCategories()
   ))
@@ -281,9 +300,12 @@ export default function WorkflowStatusPanel() {
   }, [categories])
 
   // Keep shareable view/category/date filters reflected in the URL without stacking history entries.
+  // Relative presets persist `?preset=today|7d|30d` so F5 refresh and bookmarks stay dynamic across days;
+  // only explicit custom ranges write fixed `start`/`end` dates.
   useEffect(() => {
-    const startStr = dateRange[0] ? dateRange[0].format('YYYY-MM-DD') : null
-    const endStr = dateRange[1] ? dateRange[1].format('YYYY-MM-DD') : null
+    const presetStr = datePreset !== 'custom' && datePreset !== 'all' ? datePreset : null
+    const startStr = datePreset === 'custom' && customDateRange[0] ? customDateRange[0].format('YYYY-MM-DD') : null
+    const endStr = datePreset === 'custom' && customDateRange[1] ? customDateRange[1].format('YYYY-MM-DD') : null
     const categoriesStr = categories.length > 0 ? categories.join(',') : null
     const viewStr = viewMode === 'branch' ? 'branch' : null
 
@@ -298,7 +320,7 @@ export default function WorkflowStatusPanel() {
       && currentCategories === categoriesStr
       && currentStart === startStr
       && currentEnd === endStr
-      && currentPreset === null
+      && currentPreset === presetStr
     ) {
       return
     }
@@ -306,7 +328,8 @@ export default function WorkflowStatusPanel() {
     setSearchParams(
       (prev) => {
         const next = new URLSearchParams(prev)
-        next.delete('preset')
+        if (presetStr) next.set('preset', presetStr)
+        else next.delete('preset')
         if (viewStr) next.set('view', viewStr)
         else next.delete('view')
         if (categoriesStr) next.set('categories', categoriesStr)
@@ -319,7 +342,7 @@ export default function WorkflowStatusPanel() {
       },
       { replace: true },
     )
-  }, [categories, dateRange, searchParams, setSearchParams, viewMode])
+  }, [categories, customDateRange, datePreset, searchParams, setSearchParams, viewMode])
 
   const refetchRuns = runsQuery.refetch
   const refetchBranchCards = branchCardsQuery.refetch
@@ -393,6 +416,7 @@ export default function WorkflowStatusPanel() {
     const runAutoCycle = async () => {
       if (document.hidden || autoUpdatingRef.current) return
       autoUpdatingRef.current = true
+      const nextDay = syncCurrentDay()
       try {
         const res = canSync ? await refreshActiveWorkflowRuns() : undefined
         if (active && res && res.updated > 0) {
@@ -404,7 +428,7 @@ export default function WorkflowStatusPanel() {
       } finally {
         autoUpdatingRef.current = false
       }
-      if (active) {
+      if (active && nextDay === currentDay) {
         void refetchActiveView()
       }
     }
@@ -415,7 +439,7 @@ export default function WorkflowStatusPanel() {
       active = false
       window.clearInterval(timer)
     }
-  }, [canSync, autoRefresh, queryClient, refreshInterval, refetchActiveView])
+  }, [canSync, autoRefresh, currentDay, queryClient, refreshInterval, refetchActiveView, syncCurrentDay])
 
   const visibleRuns = runsQuery.data?.items || []
   const totalRuns = runsQuery.data?.total ?? 0
@@ -489,59 +513,44 @@ export default function WorkflowStatusPanel() {
     })
   }
 
-  const handleToday = () => {
-    const start = dayjs().startOf('day')
-    const end = dayjs().endOf('day')
-    const unchanged = page === 1
-      && dateRange[0]?.isSame(start, 'day')
-      && dateRange[1]?.isSame(end, 'day')
+  const handleSelectPreset = (nextPreset: CIDatePreset) => {
+    persistDatePreset(nextPreset)
+    const todayNow = syncCurrentDay()
+    const unchanged = page === 1 && datePreset === nextPreset && todayNow === currentDay
     setPage(1)
-    setDateRange([start, end])
+    setDatePreset(nextPreset)
+    setCustomDateRange([null, null])
     if (unchanged) {
       void refetchActiveView()
     }
   }
 
   const handleAllDates = () => {
-    const unchanged = page === 1 && !dateRange[0] && !dateRange[1]
-    setPage(1)
-    setDateRange([null, null])
-    if (unchanged) {
-      void refetchActiveView()
-    }
+    handleSelectPreset('all')
   }
 
-  const today = dayjs()
-  const start7d = today.subtract(6, 'day')
-  const start30d = today.subtract(29, 'day')
-  const isAllActive = !dateRange[0] && !dateRange[1]
-  const isTodayActive = Boolean(
-    dateRange[0] && dateRange[1] && dateRange[0].isSame(today, 'day') && dateRange[1].isSame(today, 'day'),
-  )
-  const is7dActive = Boolean(
-    dateRange[0] && dateRange[1] && dateRange[0].isSame(start7d, 'day') && dateRange[1].isSame(today, 'day'),
-  )
-  const is30dActive = Boolean(
-    dateRange[0] && dateRange[1] && dateRange[0].isSame(start30d, 'day') && dateRange[1].isSame(today, 'day'),
-  )
+  const isAllActive = datePreset === 'all'
+  const isTodayActive = datePreset === 'today'
+  const is7dActive = datePreset === '7d'
+  const is30dActive = datePreset === '30d'
 
-  const applyDateRange = (nextStart: Dayjs | null, nextEnd: Dayjs | null) => {
+  const applyCustomDateRange = (nextStart: Dayjs | null, nextEnd: Dayjs | null) => {
+    if (!nextStart && !nextEnd) {
+      handleSelectPreset('all')
+      return
+    }
     const unchanged = page === 1
-      && Boolean(nextStart) === Boolean(dateRange[0])
-      && Boolean(nextEnd) === Boolean(dateRange[1])
-      && (!nextStart || dateRange[0]?.isSame(nextStart, 'day'))
-      && (!nextEnd || dateRange[1]?.isSame(nextEnd, 'day'))
+      && datePreset === 'custom'
+      && Boolean(nextStart) === Boolean(customDateRange[0])
+      && Boolean(nextEnd) === Boolean(customDateRange[1])
+      && (!nextStart || customDateRange[0]?.isSame(nextStart, 'day'))
+      && (!nextEnd || customDateRange[1]?.isSame(nextEnd, 'day'))
     setPage(1)
-    setDateRange([nextStart, nextEnd])
+    setDatePreset('custom')
+    setCustomDateRange([nextStart, nextEnd])
     if (unchanged) {
       void refetchActiveView()
     }
-  }
-
-  const handleQuickDays = (days: number, preset: CIDatePreset) => {
-    persistDatePreset(preset)
-    const now = dayjs()
-    applyDateRange(now.subtract(days - 1, 'day').startOf('day'), now.endOf('day'))
   }
 
   const columns = [
@@ -779,7 +788,7 @@ export default function WorkflowStatusPanel() {
               onChange={(values) => {
                 const nextStart = values?.[0] ? values[0].startOf('day') : null
                 const nextEnd = values?.[1] ? values[1].endOf('day') : null
-                applyDateRange(nextStart, nextEnd)
+                applyCustomDateRange(nextStart, nextEnd)
               }}
             />
             <div className="ci-wf-presets" role="group" aria-label="快捷时间范围">
@@ -788,10 +797,7 @@ export default function WorkflowStatusPanel() {
                 autoInsertSpace={false}
                 className={`ci-date-quick-btn${isTodayActive ? ' is-active' : ''}`}
                 aria-pressed={isTodayActive}
-                onClick={() => {
-                  persistDatePreset('today')
-                  handleToday()
-                }}
+                onClick={() => handleSelectPreset('today')}
               >
                 今天
               </Button>
@@ -800,7 +806,7 @@ export default function WorkflowStatusPanel() {
                 autoInsertSpace={false}
                 className={`ci-date-quick-btn${is7dActive ? ' is-active' : ''}`}
                 aria-pressed={is7dActive}
-                onClick={() => handleQuickDays(7, '7d')}
+                onClick={() => handleSelectPreset('7d')}
               >
                 近 7 天
               </Button>
@@ -809,7 +815,7 @@ export default function WorkflowStatusPanel() {
                 autoInsertSpace={false}
                 className={`ci-date-quick-btn${is30dActive ? ' is-active' : ''}`}
                 aria-pressed={is30dActive}
-                onClick={() => handleQuickDays(30, '30d')}
+                onClick={() => handleSelectPreset('30d')}
               >
                 近 30 天
               </Button>
@@ -818,10 +824,7 @@ export default function WorkflowStatusPanel() {
                 autoInsertSpace={false}
                 className={`ci-date-quick-btn${isAllActive ? ' is-active' : ''}`}
                 aria-pressed={isAllActive}
-                onClick={() => {
-                  persistDatePreset('all')
-                  handleAllDates()
-                }}
+                onClick={() => handleSelectPreset('all')}
               >
                 全部
               </Button>
@@ -875,7 +878,12 @@ export default function WorkflowStatusPanel() {
                     icon={<ReloadOutlined />}
                     loading={branchCardsQuery.isRefetching && !branchCardsQuery.isPlaceholderData}
                     disabled={branchCardsQuery.isLoading || branchCardsQuery.isPlaceholderData}
-                    onClick={() => void refetchBranchCards()}
+                    onClick={() => {
+                      const nextDay = syncCurrentDay()
+                      if (nextDay === currentDay) {
+                        void refetchBranchCards()
+                      }
+                    }}
                   >
                     刷新
                   </Button>
@@ -997,7 +1005,10 @@ export default function WorkflowStatusPanel() {
             {!(runsQuery.isError && !runsQuery.data) && (
               <div className="ws-table-scroll ci-wf-table-scroll" tabIndex={0}>
                 <RefreshLayout
-                  refresh={() => refetchRuns()}
+                  refresh={() => {
+                    const nextDay = syncCurrentDay()
+                    return nextDay === currentDay ? refetchRuns() : undefined
+                  }}
                   refreshing={runsQuery.isFetching}
                   initialLoading={runsQuery.isLoading}
                   stale={runsQuery.isPlaceholderData}

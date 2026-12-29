@@ -25,8 +25,10 @@ import {
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { isAxiosError } from 'axios'
 import dayjs, { type Dayjs } from 'dayjs'
+import { useCurrentDay } from '../hooks/useCurrentDay'
 import { usePermissions } from '../hooks/usePermissions'
-import CIDateRefreshBar from '../components/CIDateRefreshBar'
+import CIDateRefreshBar, { type CIDatePreset } from '../components/CIDateRefreshBar'
+import { getDateRangeForPreset } from '../components/workflowDateRanges'
 import { confirmedPrLink, isUnlocatedCodeIssue } from '../components/ciAnalysisHelpers'
 import { CIAnalysisDrawer } from '../components/CIAnalysisDrawer'
 import { RefreshButton, RefreshLayout } from './daily-pipeline/shared/DailyTableRefreshLayout'
@@ -220,7 +222,13 @@ export default function CIAgentEvaluation() {
   const canDelete = can('ci.evaluation.delete')
   const canOpen = can('ci.failure.report')
 
-  const [dateRange, setDateRange] = useState<[Dayjs | null, Dayjs | null] | null>(null)
+  const [datePreset, setDatePreset] = useState<CIDatePreset | 'custom'>('all')
+  const [customDateRange, setCustomDateRange] = useState<[Dayjs | null, Dayjs | null] | null>(null)
+  const { currentDay, syncCurrentDay } = useCurrentDay()
+  const dateRange = useMemo<[Dayjs | null, Dayjs | null] | null>(() => {
+    if (datePreset === 'custom') return customDateRange
+    return getDateRangeForPreset(datePreset, dayjs(currentDay))
+  }, [currentDay, customDateRange, datePreset])
   const [keywordInput, setKeywordInput] = useState('')
   const [keyword, setKeyword] = useState('')
   const [category, setCategory] = useState<string | undefined>(undefined)
@@ -326,29 +334,35 @@ export default function CIAgentEvaluation() {
     })
   }
 
+  const handlePresetSelect = (preset: CIDatePreset) => {
+    const todayNow = syncCurrentDay()
+    const unchanged = page === 1 && datePreset === preset && todayNow === currentDay
+    setPage(1)
+    setDatePreset(preset)
+    setCustomDateRange(null)
+    if (unchanged) void query.refetch()
+  }
+
   const handleRangeChange = (nextStart: Dayjs | null, nextEnd: Dayjs | null) => {
+    if (!nextStart && !nextEnd) {
+      handlePresetSelect('all')
+      return
+    }
     const nextStartStr = nextStart?.format('YYYY-MM-DD')
     const nextEndStr = nextEnd?.format('YYYY-MM-DD')
-    const unchanged = page === 1 && nextStartStr === startDate && nextEndStr === endDate
+    const unchanged = page === 1 && datePreset === 'custom' && nextStartStr === startDate && nextEndStr === endDate
     setPage(1)
-    setDateRange(nextStart || nextEnd ? [nextStart, nextEnd] : null)
+    setDatePreset('custom')
+    setCustomDateRange([nextStart, nextEnd])
     if (unchanged) void query.refetch()
   }
 
   const handleToday = () => {
-    const today = dayjs()
-    const todayStr = today.format('YYYY-MM-DD')
-    const unchanged = page === 1 && startDate === todayStr && endDate === todayStr
-    setPage(1)
-    setDateRange([today.startOf('day'), today.endOf('day')])
-    if (unchanged) void query.refetch()
+    handlePresetSelect('today')
   }
 
   const handleAll = () => {
-    const unchanged = page === 1 && !startDate && !endDate
-    setPage(1)
-    setDateRange(null)
-    if (unchanged) void query.refetch()
+    handlePresetSelect('all')
   }
 
   const renderRatingCell = useCallback((row: CIEvaluationRow, field: RatingField, available: boolean) => {
@@ -601,6 +615,8 @@ export default function CIAgentEvaluation() {
         <CIDateRefreshBar
           startDate={dateRange?.[0] ?? null}
           endDate={dateRange?.[1] ?? null}
+          activePreset={datePreset}
+          onPresetSelect={handlePresetSelect}
           onRangeChange={handleRangeChange}
           onToday={handleToday}
           onAll={handleAll}

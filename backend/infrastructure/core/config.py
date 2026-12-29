@@ -90,6 +90,15 @@ class Settings(BaseSettings):
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 1440  # 24 小时
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
+    # 认证限流与反向代理配置
+    # 容器内 frontend Nginx 之前若还有外层反向代理/网关，X-Forwarded-For 形如
+    # "<真实客户端IP>, <外层网关IP>"，默认剥离末尾 1 跳可信代理避免全站共用限流桶。
+    AUTH_TRUSTED_PROXY_HOPS: int = 1
+    # 可选显式可信代理 IP/CIDR 列表（逗号分隔）；配置后优先按网段从右向左剥离。
+    AUTH_TRUSTED_PROXY_IPS: str = ""
+    AUTH_RATE_LIMIT_OAUTH_MAX: int = 120
+    AUTH_RATE_LIMIT_LOGIN_MAX: int = 30
+    AUTH_RATE_LIMIT_REGISTER_MAX: int = 30
     KUBECONFIG_ENCRYPTION_KEY: str | None = None
     WORKFLOW_ACTIONS_ENCRYPTION_KEY: str | None = None
     # A dedicated, non-login credential restricted to Daily pull delivery.
