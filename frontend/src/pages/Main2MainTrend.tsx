@@ -107,9 +107,103 @@ function layout(rows: TimedUpgrade[], width: number) {
   }
 }
 
-function TrendTip({ point, side, rows }: { point: Point; side: Selection['side']; rows: TimedUpgrade[] }) {
-  const tip = useRef<HTMLDivElement>(null)
+type Rect = { left: number; top: number; right: number; bottom: number }
+
+// Length of a line segment inside a rect. Liang-Barsky clipping keeps the
+// scoring cheap enough to run for every candidate on each hover.
+function insideLength(rect: Rect, x1: number, y1: number, x2: number, y2: number) {
+  const dx = x2 - x1, dy = y2 - y1
+  let from = 0, to = 1
+  for (const [p, q] of [
+    [-dx, x1 - rect.left], [dx, rect.right - x1],
+    [-dy, y1 - rect.top], [dy, rect.bottom - y1],
+  ] as const) {
+    if (!p) { if (q < 0) return 0; continue }
+    const r = q / p
+    if (p < 0) {
+      if (r > to) return 0
+      if (r > from) from = r
+    } else {
+      if (r < from) return 0
+      if (r < to) to = r
+    }
+  }
+  return (to - from) * Math.hypot(dx, dy)
+}
+
+// Prefer a spot that leaves the plotted data readable: covering the hovered gap
+// or the red trend line costs the most, neighbour points less.
+function tipCoverage(rect: Rect, points: Point[], activeId: string) {
+  let cost = 0
+  points.forEach((point, i) => {
+    const mine = point.row.merge_sha === activeId
+    cost += insideLength(rect, point.up, point.y, point.down, point.y) * (mine ? 6 : 1.4)
+    for (const x of [point.up, point.down]) {
+      if (x > rect.left - 4 && x < rect.right + 4 && point.y > rect.top - 4 && point.y < rect.bottom + 4) {
+        cost += mine ? 10 : 4
+      }
+    }
+    if (i) {
+      const prev = points[i - 1]
+      cost += insideLength(rect, prev.down, prev.y, point.down, point.y) * 2.2
+    }
+  })
+  return cost
+}
+
+type Area = { left: number; right: number; top: number; bottom: number }
+
+function distanceTo(rect: Rect, x: number, y: number) {
+  return Math.hypot(Math.max(rect.left - x, 0, x - rect.right), Math.max(rect.top - y, 0, y - rect.bottom))
+}
+
+function placeTip(box: HTMLElement, point: Point, points: Point[], area: Area) {
+  const parent = box.offsetParent as HTMLElement | null
+  if (!parent) return
+  const { clientWidth: width, clientHeight: height } = parent
+  const { offsetWidth: w, offsetHeight: h } = box
   const { row, up, down, y } = point
+  const mid = (up + down) / 2, gap = 13
+  const { left: l, right: r, top: tp, bottom: bt } = area
+  // The chart only draws at and to the right of the diagonal band, so the
+  // upper-left and lower-right triangles stay free of series data. These two
+  // anchors keep the card inside those triangles even when the hovered point
+  // sits near an edge.
+  const slope = (bt - tp) / (r - l)
+  const yAt = (x: number) => bt - (x - l) * slope
+  const above = Math.min(up - gap, l + (bt - h - gap) / slope)
+  const below = Math.max(down + gap, l + (bt - (height - gap - h)) / slope)
+  const candidates = [
+    { left: above - w, top: yAt(above) - gap - h },
+    { left: below, top: yAt(below) + gap },
+    { left: up - w - gap, top: y - h - gap },
+    { left: down + gap, top: y + gap },
+    { left: mid - w / 2, top: y - h - 12 },
+    { left: mid - w / 2, top: y + 12 },
+    { left: down + gap, top: y - h / 2 },
+    { left: up - w - gap, top: y - h / 2 },
+  ].map(candidate => {
+    const left = clamp(candidate.left, width - w), top = clamp(candidate.top, height - h)
+    return { left, top, right: left + w, bottom: top + h }
+  })
+  let floor = Infinity
+  const scores = candidates.map(rect => tipCoverage(rect, points, row.merge_sha))
+  scores.forEach(score => { if (score < floor) floor = score })
+  let best = candidates[0], bestDistance = Infinity
+  candidates.forEach((rect, i) => {
+    if (scores[i] > floor + 0.5) return
+    const distance = distanceTo(rect, mid, y)
+    if (distance < bestDistance - 0.5) { best = rect; bestDistance = distance }
+  })
+  box.style.left = `${best.left}px`
+  box.style.top = `${best.top}px`
+}
+
+function TrendTip({ point, side, points, area, rows }: {
+  point: Point; side: Selection['side']; points: Point[]; area: Area; rows: TimedUpgrade[]
+}) {
+  const tip = useRef<HTMLDivElement>(null)
+  const { row } = point
   const target = refLabel(row)
   const code = row.upstream_sha?.slice(0, 8) || target
   const event = row.kind === 'tag' ? '发布' : '提交'
@@ -118,22 +212,8 @@ function TrendTip({ point, side, rows }: { point: Point; side: Selection['side']
   const prLink = <a href={pullUrl(row)} target="_blank" rel="noreferrer">Ascend #{row.pr_number} ↗</a>
 
   useLayoutEffect(() => {
-    const box = tip.current
-    if (!box?.offsetParent) return
-    const { clientWidth: width, clientHeight: height } = box.offsetParent
-    const { offsetWidth: w, offsetHeight: h } = box
-    const mid = (up + down) / 2
-    let left = mid - w / 2, top = y > h + 24 ? y - h - 12 : y + 12
-    if (up > w + 30 && mid > width * 0.65) {
-      left = up - w - 13
-      top = y - h * 0.66
-    } else if (width - down > w + 28) {
-      left = down + 13
-      top = y - h * 0.48
-    }
-    box.style.left = `${clamp(left, width - w)}px`
-    box.style.top = `${clamp(top, height - h)}px`
-  }, [up, down, y, side, rows])
+    if (tip.current) placeTip(tip.current, point, points, area)
+  }, [point, points, area])
 
   return (
     <div ref={tip} className="m2m-trend-tip" role="group" aria-label="适配详情">
@@ -330,8 +410,9 @@ export default function Main2MainTrend({ kind, rows, focus, guides, onGuidesChan
             })}
           </svg>
         )}
-        {active && selection && <div onPointerEnter={keepOpen} onPointerLeave={hideSoon}>
-          <TrendTip point={active} side={selection.side} rows={rows} />
+        {chart && active && selection && <div onPointerEnter={keepOpen} onPointerLeave={hideSoon}>
+          <TrendTip point={active} side={selection.side} points={chart.points}
+            area={{ left: chart.left, right: chart.right, top: chart.top, bottom: chart.bottom }} rows={rows} />
         </div>}
       </div>
       <div className="m2m-trend-line m2m-trend-foot">
