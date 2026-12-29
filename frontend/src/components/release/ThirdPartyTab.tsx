@@ -851,6 +851,8 @@ interface ThirdPartyTabProps {
   onOpenAiEvaluation?: () => void
   onWorkflowChange?: (id: number | undefined) => void
   onBranchChange?: (branch: string | undefined) => void
+  subtabRequest?: { key: string; seq: number } | null
+  selectedBranch?: string | null
 }
 
 function CategoryComponentTable({
@@ -1425,6 +1427,8 @@ function ThirdPartyTab({
   onOpenAiEvaluation,
   onWorkflowChange,
   onBranchChange,
+  subtabRequest,
+  selectedBranch,
 }: ThirdPartyTabProps) {
   const can = usePermissions()
   const canEditBaseline = can('release.baseline')
@@ -1436,12 +1440,30 @@ function ThirdPartyTab({
   /* ─── 工作流 & 执行选择 ─── */
   const [wfId, setWfId] = useState<number | undefined>()
   const [activeTab, setActiveTab] = useState('overview')
+  useEffect(() => {
+    const key = subtabRequest?.key
+    if (key && [
+      'overview',
+      'branch',
+      'inspection',
+      'trend',
+      'governance',
+      'dependency-governance',
+    ].includes(key)) {
+      setActiveTab(key)
+    }
+  }, [subtabRequest])
   const [branch, setBranch] = useState<string | undefined>()
   useEffect(() => {
     onBranchChange?.(branch)
   }, [branch, onBranchChange])
   const [sharedBranches, setSharedBranches] = useState<ThirdPartyBranchInfo[]>([])
   const [sharedBranchSource, setSharedBranchSource] = useState('')
+  useEffect(() => {
+    if (selectedBranch && sharedBranches.some((item) => item.name === selectedBranch)) {
+      setBranch((prev) => (prev === selectedBranch ? prev : selectedBranch))
+    }
+  }, [selectedBranch, sharedBranches])
   const [runs, setRuns] = useState<ThirdPartyRunItem[]>([])
   const [runsLoading, setRunsLoading] = useState(false)
   const [selectedRunId, setSelectedRunId] = useState<number | undefined>()

@@ -825,6 +825,7 @@ export interface AIRecommendation {
   title: string
   description: string
   priority: string
+  target_tab?: string
 }
 
 export interface AIRiskFactor {
@@ -975,11 +976,16 @@ export const exportSyncPdf = async (taskId: number): Promise<Blob> => {
   return response.data as Blob
 }
 
-export const getOverview = async (workflowIds: number[] | null, daysBack = 30) => {
+export const getOverview = async (
+  workflowIds: number[] | null,
+  daysBack = 30,
+  branch: string | null = null,
+) => {
   const response = await api.get<OverviewData>('/release-management/overview', {
     params: {
       workflow_ids: workflowIds ? workflowIds.join(',') : undefined,
       days_back: daysBack,
+      branch: branch || undefined,
     },
   })
   return response.data
@@ -1618,6 +1624,9 @@ export const listEvaluations = async (
   filters?: {
     branch?: string
     evaluation_type?: string
+    trust_level?: string
+    min_score?: number
+    max_score?: number
     start_date?: string
     end_date?: string
   },
@@ -1626,6 +1635,9 @@ export const listEvaluations = async (
   if (workflowId) params.workflow_id = workflowId
   if (filters?.branch) params.branch = filters.branch
   if (filters?.evaluation_type) params.evaluation_type = filters.evaluation_type
+  if (filters?.trust_level) params.trust_level = filters.trust_level
+  if (filters?.min_score != null) params.min_score = filters.min_score
+  if (filters?.max_score != null) params.max_score = filters.max_score
   if (filters?.start_date) params.start_date = filters.start_date
   if (filters?.end_date) params.end_date = filters.end_date
   const response = await api.get<{ evaluations: AIEvaluationSummary[]; total: number; page: number; page_size: number }>(
@@ -1657,9 +1669,51 @@ export const getEvaluationDetail = async (evaluationId: number) => {
   return response.data
 }
 
-export const exportPdf = async (workflowIds: number[] | null, daysBack = 30) => {
+export const deleteDemoSeedEvaluations = async () => {
+  const response = await api.delete<{ deleted: number }>(
+    '/release-management/evaluations/demo-seed',
+  )
+  return response.data
+}
+
+export interface AIEvaluationTrendPoint {
+  id: number
+  generated_at: string | null
+  trust_score: number | null
+  trust_level: string | null
+  production_ready: boolean
+  run_count: number
+  llm_model: string | null
+  branch: string | null
+}
+
+export const getEvaluationTrend = async (
+  workflowId: number,
+  branch?: string | null,
+  evaluationType = 'trustworthiness',
+  days = 90,
+): Promise<{ points: AIEvaluationTrendPoint[] }> => {
+  const params: Record<string, unknown> = {
+    workflow_id: workflowId,
+    evaluation_type: evaluationType,
+    days,
+  }
+  if (branch) params.branch = branch
+  const response = await api.get<{ points: AIEvaluationTrendPoint[] }>(
+    '/release-management/evaluations/trend',
+    { params },
+  )
+  return response.data
+}
+
+export const exportPdf = async (
+  workflowIds: number[] | null,
+  daysBack = 30,
+  branch: string | null = null,
+) => {
   const params: Record<string, unknown> = { days_back: daysBack }
   if (workflowIds) params.workflow_ids = workflowIds.join(',')
+  if (branch) params.branch = branch
   const response = await api.post('/release-management/export/pdf', null, {
     params,
     responseType: 'blob',
@@ -1667,9 +1721,14 @@ export const exportPdf = async (workflowIds: number[] | null, daysBack = 30) => 
   return response.data
 }
 
-export const exportExcel = async (workflowIds: number[] | null, daysBack = 30) => {
+export const exportExcel = async (
+  workflowIds: number[] | null,
+  daysBack = 30,
+  branch: string | null = null,
+) => {
   const params: Record<string, unknown> = { days_back: daysBack }
   if (workflowIds) params.workflow_ids = workflowIds.join(',')
+  if (branch) params.branch = branch
   const response = await api.post('/release-management/export/excel', null, {
     params,
     responseType: 'blob',

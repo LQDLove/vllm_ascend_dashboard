@@ -33,6 +33,8 @@ MAX_JOBS_PAGES = 5
 MAX_FAILED_JOBS_RETURNED = 30
 FAILED_CONCLUSIONS = {"failure", "timed_out", "startup_failure", "cancelled"}
 FAILED_STEP_CONCLUSIONS = {"failure", "timed_out", "startup_failure", "cancelled"}
+# github_operate_log.process 为 VARCHAR(16)，审计写入进程名必须保持短名称。
+AUDIT_PROCESS = "image_mcp"
 
 
 class ImageBuildMcpContext(BaseModel):
@@ -63,7 +65,7 @@ async def _gh_get_json(
     resp = await client.get(endpoint, params=params, headers=headers)
     if resp.status_code == 401 and client._credential:
         async with GitHubAsyncClient(
-            audit_source="image_build_monitor_mcp",
+            audit_source="image_build_mcp",
             credential=global_github_credential(candidate=""),
             timeout=45.0,
         ) as anon_client:
@@ -84,7 +86,7 @@ async def _gh_get_text(
     resp = await client.get(endpoint, headers=headers, follow_redirects=True)
     if resp.status_code == 401 and client._credential:
         async with GitHubAsyncClient(
-            audit_source="image_build_monitor_mcp",
+            audit_source="image_build_mcp",
             credential=global_github_credential(candidate=""),
             timeout=45.0,
         ) as anon_client:
@@ -171,7 +173,7 @@ async def _serve_with_context(ctx: ImageBuildMcpContext) -> None:
         await load_github_runtime_config()
     except Exception as exc:  # noqa: BLE001
         logger.warning(
-            "Failed to load shared GitHub runtime config for image_build_monitor_mcp: %s",
+            "Failed to load shared GitHub runtime config for image_build_mcp: %s",
             type(exc).__name__,
         )
     repository = (ctx.repository or f"{settings.GITHUB_OWNER}/{settings.GITHUB_REPO}").strip()
@@ -188,9 +190,9 @@ async def _serve_with_context(ctx: ImageBuildMcpContext) -> None:
     readonly = ToolAnnotations(readOnlyHint=True, destructiveHint=False)
 
     async with (
-        github_audit_writer("image_build_monitor_mcp"),
+        github_audit_writer(AUDIT_PROCESS),
         GitHubAsyncClient(
-            audit_source="image_build_monitor_mcp",
+            audit_source="image_build_mcp",
             credential=cred,
             timeout=45.0,
         ) as client,

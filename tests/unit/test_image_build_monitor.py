@@ -6,6 +6,8 @@ from image_build_monitor.analysis_service import (
     build_analysis_prompt,
     parse_image_build_output,
 )
+from image_build_monitor.dsh_tools import AUDIT_PROCESS
+from image_build_monitor.email_template import render_alert_email
 from image_build_monitor.registry_sources import (
     BLUE_SWR_REPO,
     GREEN_HARBOR_REPO,
@@ -25,7 +27,12 @@ from image_build_monitor.service import (
     _previous_fire_time,
     _stable_image_tag,
 )
-from infrastructure.persistence.models import ReleaseBuildRun, ReleaseWorkflow
+from infrastructure.persistence.models import (
+    ImageBuildAlert,
+    ImageBuildMonitorTarget,
+    ReleaseBuildRun,
+    ReleaseWorkflow,
+)
 
 
 def test_normalize_emails_handles_list_and_string():
@@ -261,3 +268,128 @@ def test_presmoke_image_only_exposes_isolated_and_atlas_sources():
     sources = build_image_sources(image, include_internal=True)
     assert {item["key"] for item in sources} == {"presmoke_swr", "atlas_swr"}
     assert all("quay.io" not in item["address"] for item in sources)
+
+
+def _email_context():
+    wf = ReleaseWorkflow(
+        repo_owner="vllm-project",
+        repo_name="vllm-ascend",
+        workflow_id=1,
+        workflow_name="Nightly Image Build (with base)",
+        workflow_path=".github/workflows/schedule_nightly_image_build_with_base.yaml",
+    )
+    target = ImageBuildMonitorTarget(
+        release_workflow_id=1,
+        timezone="Asia/Shanghai",
+        schedule_cron="0 2 * * *",
+        grace_minutes=30,
+        stuck_threshold_minutes=180,
+    )
+    return wf, target
+
+
+def test_image_build_mcp_audit_process_fits_column():
+    assert len(AUDIT_PROCESS) <= 16
+
+
+def test_alert_email_missing_has_clear_time_and_links():
+    wf, target = _email_context()
+    expected = datetime(2026, 12, 28, 23, 0, tzinfo=UTC)
+    alert = ImageBuildAlert(
+        alert_type="missing",
+        title="定时 Workflow 未启动",
+        message="期望触发时间已超过容忍窗口，未发现 event=schedule 的运行记录。",
+        run_url=None,
+        details={
+            "schedule_cron": "0 2 * * *",
+            "expected_fire_at": expected.isoformat(),
+            "grace_minutes": 30,
+        },
+    )
+    html = render_alert_email(
+        target,
+        wf,
+        [
+            {
+                "alert": alert,
+                "run": None,
+                "summary": {},
+                "error_text": alert.message,
+                "sort_dt": expected,
+                "started_at": expected,
+            }
+        ],
+        {"failure": 0, "missing": 1, "stuck": 0},
+        {},
+        "20:00-08:00 (Asia/Shanghai)",
+    )
+    assert "2026-12-29 07:00" in html
+    assert "0 2 * * *" in html
+    assert "30 分钟" in html
+    assert (
+        "https://github.com/vllm-project/vllm-ascend/actions/workflows/"
+        "schedule_nightly_image_build_with_base.yaml"
+    ) in html
+    assert "查看 Workflow 调度页" in html
+    assert "查看 Actions 运行历史" in html
+    assert "分支：-" not in html
+
+
+def test_alert_email_failure_includes_job_links_and_summary():
+    wf, target = _email_context()
+    run_url = "https://github.com/vllm-project/vllm-ascend/actions/runs/45732960642"
+    job_url = f"{run_url}/job/111111111"
+    commit_sha = "3f9a2c7b1d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a"
+    alert = ImageBuildAlert(
+        alert_type="failure",
+        title="Workflow 执行失败",
+        message="run #45732960642 执行失败",
+        run_url=run_url,
+        branch="main",
+        event="workflow_dispatch",
+        github_run_id=45732960642,
+        details={
+            "status": "failure",
+            "commit_sha": commit_sha,
+            "run_attempt": 2,
+            "auto_retry_count": 1,
+        },
+    )
+    html = render_alert_email(
+        target,
+        wf,
+        [
+            {
+                "alert": alert,
+                "run": None,
+                "summary": {
+                    "total": 40,
+                    "success": 31,
+                    "failure": 7,
+                    "skipped": 0,
+                    "other": 2,
+                },
+                "failed_jobs": [
+                    {
+                        "name": "a2-openeuler",
+                        "status": "failure",
+                        "url": job_url,
+                        "failed_steps": [{"name": "Build and push", "status": "failure"}],
+                    }
+                ],
+                "error_text": alert.message,
+                "sort_dt": datetime(2026, 12, 29, 1, 0, tzinfo=UTC),
+                "started_at": datetime(2026, 12, 29, 1, 0, tzinfo=UTC),
+            }
+        ],
+        {"failure": 1, "missing": 0, "stuck": 0},
+        {"total": 40, "success": 31, "failure": 7, "skipped": 0, "other": 2},
+        "20:00-08:00 (Asia/Shanghai)",
+    )
+    assert run_url in html
+    assert job_url in html
+    assert f"https://github.com/vllm-project/vllm-ascend/commit/{commit_sha}" in html
+    assert "Build and push" in html
+    assert "失败 7" in html
+    assert "已自动重试 1 次仍失败" in html
+    assert "第 2 次运行（重跑）" in html

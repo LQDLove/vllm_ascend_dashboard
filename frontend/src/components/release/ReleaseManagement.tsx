@@ -217,6 +217,9 @@ export default function ReleaseManagement() {
   const [workflows, setWorkflows] = useState<Workflow[]>([])
   const [selectedWfId, setSelectedWfId] = useState<number | null>(null)
   const [selectedBranch, setSelectedBranch] = useState<string | null>(null)
+  const [thirdPartySubtabRequest, setThirdPartySubtabRequest] = useState<
+    { key: string; seq: number } | null
+  >(null)
   const handleBranchChange = useCallback(
     (branch: string | null | undefined) => setSelectedBranch(branch ?? null),
     [],
@@ -246,6 +249,10 @@ export default function ReleaseManagement() {
   const [jobStatusFilter, setJobStatusFilter] = useState('all')
   const [jobKeyword, setJobKeyword] = useState('')
   const [activeTab, setActiveTab] = useState('third-party')
+  const handleOpenThirdPartySubtab = useCallback((key: string) => {
+    setThirdPartySubtabRequest({ key, seq: Date.now() })
+    setActiveTab('third-party')
+  }, [])
   const [syncSubTab, setSyncSubTab] = useState('manual')
   const activeTabRef = useRef(activeTab)
   activeTabRef.current = activeTab
@@ -307,8 +314,8 @@ export default function ReleaseManagement() {
     setLoading(true)
     setRunsPage(1)
     Promise.all([
-      getOverview([selectedWfId], effectiveDaysBack),
-      getRuns([selectedWfId], statusFilter, null, 1, runsPageSize),
+      getOverview([selectedWfId], effectiveDaysBack, selectedBranch),
+      getRuns([selectedWfId], statusFilter, selectedBranch, 1, runsPageSize),
     ])
       .then(([ov, rd]) => {
         let overview = ov
@@ -336,7 +343,15 @@ export default function ReleaseManagement() {
       })
       .catch(() => message.error('加载数据失败'))
       .finally(() => setLoading(false))
-  }, [dateRange, getEffectiveDaysBack, runsPageSize, selectedWfId, statusFilter, workflows])
+  }, [
+    dateRange,
+    getEffectiveDaysBack,
+    runsPageSize,
+    selectedBranch,
+    selectedWfId,
+    statusFilter,
+    workflows,
+  ])
 
   const handleRunsPageChange = useCallback(async (nextPage: number, nextPageSize: number) => {
     const wfId = analysisData?.workflow_id ?? selectedWfId
@@ -344,7 +359,7 @@ export default function ReleaseManagement() {
     const targetPage = nextPageSize !== runsPageSize ? 1 : nextPage
     setRunsLoading(true)
     try {
-      const rd = await getRuns([wfId], statusFilter, null, targetPage, nextPageSize)
+      const rd = await getRuns([wfId], statusFilter, selectedBranch, targetPage, nextPageSize)
       setRunsPage(targetPage)
       setRunsPageSize(nextPageSize)
       setAnalysisData((prev) => {
@@ -360,7 +375,7 @@ export default function ReleaseManagement() {
     } finally {
       setRunsLoading(false)
     }
-  }, [analysisData?.workflow_id, runsPageSize, selectedWfId, statusFilter])
+  }, [analysisData?.workflow_id, runsPageSize, selectedBranch, selectedWfId, statusFilter])
 
   const refreshAnalysis = useRef(loadAnalysisFromSync)
   useEffect(() => { refreshAnalysis.current = loadAnalysisFromSync }, [loadAnalysisFromSync])
@@ -525,7 +540,11 @@ export default function ReleaseManagement() {
 
   const handleExportExcel = useCallback(async () => {
     try {
-      const blob = await exportExcel(selectedWfId ? [selectedWfId] : null, getEffectiveDaysBack())
+      const blob = await exportExcel(
+        selectedWfId ? [selectedWfId] : null,
+        getEffectiveDaysBack(),
+        selectedBranch,
+      )
       const url = window.URL.createObjectURL(blob)
       const a = document.createElement('a')
       a.href = url
@@ -536,11 +555,15 @@ export default function ReleaseManagement() {
     } catch {
       message.error('导出失败')
     }
-  }, [selectedWfId, getEffectiveDaysBack])
+  }, [selectedWfId, selectedBranch, getEffectiveDaysBack])
 
   const handleExportPdf = useCallback(async () => {
     try {
-      const blob = await exportPdf(selectedWfId ? [selectedWfId] : null, getEffectiveDaysBack())
+      const blob = await exportPdf(
+        selectedWfId ? [selectedWfId] : null,
+        getEffectiveDaysBack(),
+        selectedBranch,
+      )
       const url = window.URL.createObjectURL(blob)
       const a = document.createElement('a')
       a.href = url
@@ -551,7 +574,7 @@ export default function ReleaseManagement() {
     } catch {
       message.error('PDF 导出失败')
     }
-  }, [selectedWfId, getEffectiveDaysBack])
+  }, [selectedWfId, selectedBranch, getEffectiveDaysBack])
 
   // Workflow discovery state
   const [discoverModalOpen, setDiscoverModalOpen] = useState(false)
@@ -798,6 +821,8 @@ export default function ReleaseManagement() {
             onOpenAiEvaluation={() => setActiveTab('ai-evaluation')}
             onWorkflowChange={(id) => setSelectedWfId(id ?? null)}
             onBranchChange={handleBranchChange}
+            subtabRequest={thirdPartySubtabRequest}
+            selectedBranch={selectedBranch}
           />
         )
         : null,
@@ -819,6 +844,20 @@ export default function ReleaseManagement() {
                 <Select placeholder="选择工作流" value={selectedWfId} onChange={setSelectedWfId} style={{ width: 260 }} showSearch filterOption={(input, option) => String(option?.label ?? '').toLowerCase().includes(input.toLowerCase())}>
                   {enabledWorkflows.map((w) => (<Option key={w.id} value={w.id} label={w.workflow_name}>{w.workflow_name}</Option>))}
                 </Select>
+                <Text strong>分支:</Text>
+                <Tag color={selectedBranch ? 'blue' : 'default'}>
+                  {selectedBranch || '全部分支'}
+                </Tag>
+                {selectedBranch && (
+                  <Button
+                    size="small"
+                    type="link"
+                    style={{ paddingInline: 0 }}
+                    onClick={() => handleBranchChange(undefined)}
+                  >
+                    查看全部分支
+                  </Button>
+                )}
                 <Text strong>日期范围:</Text>
                 <DatePicker.RangePicker
                   value={dateRange}
@@ -1086,6 +1125,7 @@ export default function ReleaseManagement() {
             onWorkflowChange={setSelectedWfId}
             selectedBranch={selectedBranch}
             onBranchChange={handleBranchChange}
+            onOpenSubtab={handleOpenThirdPartySubtab}
           />
         )
         : null,
@@ -1248,6 +1288,8 @@ export default function ReleaseManagement() {
     selectedWfId,
     selectedBranch,
     handleBranchChange,
+    thirdPartySubtabRequest,
+    handleOpenThirdPartySubtab,
     dateRange,
     daysBack,
     statusFilter,

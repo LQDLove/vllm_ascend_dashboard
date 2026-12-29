@@ -2338,7 +2338,10 @@ class DataSyncScheduler:
             try:
                 from sqlalchemy import select
 
-                from infrastructure.persistence.models import ReleaseWorkflow
+                from infrastructure.persistence.models import (
+                    ReleaseBuildRun,
+                    ReleaseWorkflow,
+                )
 
                 stmt = select(ReleaseWorkflow.id).where(ReleaseWorkflow.enabled.is_(True))
                 result = await db.execute(stmt)
@@ -2352,15 +2355,46 @@ class DataSyncScheduler:
 
                 yesterday = date.today() - timedelta(days=1)
                 for wf_id in wf_ids:
-                    try:
-                        _, evaluation, _ = await evaluator.evaluate(
-                            workflow_id=wf_id,
-                            period_start=yesterday.isoformat(),
-                            period_end=date.today().isoformat(),
+                    recent_since = datetime.now(UTC) - timedelta(days=30)
+                    branch_rows = await db.execute(
+                        select(ReleaseBuildRun.branch)
+                        .where(
+                            ReleaseBuildRun.workflow_id == wf_id,
+                            ReleaseBuildRun.created_at_remote >= recent_since,
+                            ReleaseBuildRun.branch.isnot(None),
                         )
-                        logger.info(f"Daily AI evaluation completed for workflow {wf_id}: trust_score={evaluation.trust_score if evaluation else 'N/A'}")
-                    except Exception as e:
-                        logger.error(f"Daily AI evaluation failed for workflow {wf_id}: {e}")
+                        .distinct()
+                        .limit(5)
+                    )
+                    branches = [row[0] for row in branch_rows.fetchall() if row[0]]
+                    if not branches:
+                        logger.info(
+                            "No recent branches for workflow %s, skip daily AI evaluation",
+                            wf_id,
+                        )
+                        continue
+                    for branch in branches:
+                        try:
+                            _, evaluation, _ = await evaluator.evaluate(
+                                workflow_id=wf_id,
+                                branch=branch,
+                                period_start=yesterday.isoformat(),
+                                period_end=date.today().isoformat(),
+                            )
+                            logger.info(
+                                "Daily AI evaluation completed for workflow %s branch %s: "
+                                "trust_score=%s",
+                                wf_id,
+                                branch,
+                                evaluation.trust_score if evaluation else "N/A",
+                            )
+                        except Exception as e:
+                            logger.error(
+                                "Daily AI evaluation failed for workflow %s branch %s: %s",
+                                wf_id,
+                                branch,
+                                e,
+                            )
             except Exception as e:
                 logger.error(f"Daily AI evaluation job failed: {e}", exc_info=True)
             finally:

@@ -14,8 +14,11 @@ import {
   Descriptions,
   Drawer,
   Empty,
+  InputNumber,
   message,
   Modal,
+  Popconfirm,
+  Progress,
   Select,
   Space,
   Table,
@@ -36,11 +39,14 @@ import {
   listEvaluations,
   getLatestEvaluation,
   getEvaluationDetail,
+  getEvaluationTrend,
   getThirdPartyBranches,
   getThirdPartyModuleOverview,
+  deleteDemoSeedEvaluations,
   trustLevelLabel,
   type AIEvaluationSummary,
   type AIEvaluation,
+  type AIEvaluationTrendPoint,
   type ThirdPartyModuleOverview,
   type Workflow,
 } from '../../services/releaseManagement'
@@ -63,6 +69,45 @@ function scoreTextColor(score: number | null): string {
   return 'var(--status-danger)'
 }
 
+function ratioTextColor(ratio: number | null): string {
+  if (ratio == null) return 'var(--text-tertiary)'
+  if (ratio >= 0.85) return 'var(--status-success)'
+  if (ratio >= 0.6) return 'var(--status-warning)'
+  return 'var(--status-danger)'
+}
+
+const GOVERNANCE_SUBTAB_LABELS: Record<string, string> = {
+  overview: '治理总览',
+  branch: '分支提前预检',
+  inspection: '发布件体检',
+  trend: '健康趋势',
+  governance: '基线治理',
+  'dependency-governance': '依赖治理',
+}
+
+function inferGovernanceTarget(
+  targetTab: string | undefined,
+  text: string,
+): { key: string; label: string } | null {
+  const explicit = targetTab ? String(targetTab).trim() : ''
+  if (explicit && GOVERNANCE_SUBTAB_LABELS[explicit]) {
+    return { key: explicit, label: GOVERNANCE_SUBTAB_LABELS[explicit] }
+  }
+  if (/依赖|基线|版本|CANN|组件|升级/.test(text)) {
+    return { key: 'dependency-governance', label: GOVERNANCE_SUBTAB_LABELS['dependency-governance'] }
+  }
+  if (/预检|规则|兼容|阻断|门禁/.test(text)) {
+    return { key: 'branch', label: GOVERNANCE_SUBTAB_LABELS.branch }
+  }
+  if (/镜像|体积|快照|体检/.test(text)) {
+    return { key: 'inspection', label: GOVERNANCE_SUBTAB_LABELS.inspection }
+  }
+  if (/耗时|趋势|失败|构建/.test(text)) {
+    return { key: 'trend', label: GOVERNANCE_SUBTAB_LABELS.trend }
+  }
+  return null
+}
+
 function scoreChartColor(score: number | null, p: ChartPalette): string {
   if (score === null) return p.neutral
   if (score >= 80) return p.success
@@ -75,6 +120,112 @@ function trustLevelPreset(level: string | null | undefined): string {
   if (l === 'high') return 'success'
   if (l === 'medium') return 'warning'
   return 'error'
+}
+
+interface CompareSummaryRow {
+  metric: string
+  first: string
+  second: string
+  diff: string
+}
+
+function parseEvaluationReport(evaluation: AIEvaluation): Record<string, unknown> {
+  if (!evaluation.report_content) return {}
+  try {
+    const parsed = JSON.parse(evaluation.report_content)
+    return parsed && typeof parsed === 'object' ? parsed as Record<string, unknown> : {}
+  } catch {
+    return {}
+  }
+}
+
+function buildCompareSummary(
+  first: AIEvaluation,
+  second: AIEvaluation,
+): {
+  rows: CompareSummaryRow[]
+  addedFindings: string[]
+  removedFindings: string[]
+  addedRisks: string[]
+  removedRisks: string[]
+  addedRecommendations: string[]
+  removedRecommendations: string[]
+} {
+  const firstReport = parseEvaluationReport(first)
+  const secondReport = parseEvaluationReport(second)
+  const firstBreakdown = (firstReport.algorithm_breakdown || {}) as Record<string, number>
+  const secondBreakdown = (secondReport.algorithm_breakdown || {}) as Record<string, number>
+  const numericRow = (
+    metric: string,
+    a: number | null | undefined,
+    b: number | null | undefined,
+    unit = '',
+  ): CompareSummaryRow => {
+    const av = a ?? null
+    const bv = b ?? null
+    return {
+      metric,
+      first: av == null ? '—' : `${av}${unit}`,
+      second: bv == null ? '—' : `${bv}${unit}`,
+      diff: av == null || bv == null
+        ? '—'
+        : `${bv - av > 0 ? '+' : ''}${Number((bv - av).toFixed(1))}${unit}`,
+    }
+  }
+  const textRow = (metric: string, a: string, b: string): CompareSummaryRow => ({
+    metric,
+    first: a,
+    second: b,
+    diff: a === b ? '一致' : '不同',
+  })
+  const rows: CompareSummaryRow[] = [
+    numericRow('可信度评分', first.trust_score, second.trust_score),
+    numericRow('覆盖次数', first.run_count, second.run_count),
+    textRow('可上线', first.production_ready ? '是' : '否', second.production_ready ? '是' : '否'),
+    textRow('评估模型', first.llm_model || '—', second.llm_model || '—'),
+    textRow(
+      '评估周期',
+      `${first.period_start || '—'} ~ ${first.period_end || '—'}`,
+      `${second.period_start || '—'} ~ ${second.period_end || '—'}`,
+    ),
+    textRow('分支', first.branch || '未区分分支', second.branch || '未区分分支'),
+    numericRow('成功率维度', firstBreakdown.success, secondBreakdown.success),
+    numericRow('稳定性维度', firstBreakdown.stability, secondBreakdown.stability),
+    numericRow('覆盖率维度', firstBreakdown.coverage, secondBreakdown.coverage),
+    numericRow('合规性维度', firstBreakdown.compliance, secondBreakdown.compliance),
+    numericRow('趋势维度', firstBreakdown.trend, secondBreakdown.trend),
+    numericRow('核心发现数', first.findings?.length, second.findings?.length),
+    numericRow('风险因子数', first.risk_factors?.length, second.risk_factors?.length),
+    numericRow('改进建议数', first.recommendations?.length, second.recommendations?.length),
+    numericRow('数据质量问题数', first.data_quality_issues?.length, second.data_quality_issues?.length),
+  ]
+  const firstTitles = new Set((first.findings || []).map((item) => item.title))
+  const secondTitles = new Set((second.findings || []).map((item) => item.title))
+  const firstRiskNames = new Set((first.risk_factors || []).map((item) => item.name))
+  const secondRiskNames = new Set((second.risk_factors || []).map((item) => item.name))
+  const firstRecTitles = new Set((first.recommendations || []).map((item) => item.title))
+  const secondRecTitles = new Set((second.recommendations || []).map((item) => item.title))
+  return {
+    rows,
+    addedFindings: (second.findings || [])
+      .map((item) => item.title)
+      .filter((title) => !firstTitles.has(title)),
+    removedFindings: (first.findings || [])
+      .map((item) => item.title)
+      .filter((title) => !secondTitles.has(title)),
+    addedRisks: (second.risk_factors || [])
+      .map((item) => item.name)
+      .filter((name) => !firstRiskNames.has(name)),
+    removedRisks: (first.risk_factors || [])
+      .map((item) => item.name)
+      .filter((name) => !secondRiskNames.has(name)),
+    addedRecommendations: (second.recommendations || [])
+      .map((item) => item.title)
+      .filter((title) => !firstRecTitles.has(title)),
+    removedRecommendations: (first.recommendations || [])
+      .map((item) => item.title)
+      .filter((title) => !secondRecTitles.has(title)),
+  }
 }
 
 /* ===================== ECharts 仪表盘 ===================== */
@@ -150,6 +301,140 @@ function GaugeChart({ score, size = 'normal' }: { score: number | null; size?: '
 
 /* ===================== 评估触发区 ===================== */
 
+function EvaluationTrendChart({
+  points,
+  secondaryPoints = [],
+  secondaryLabel,
+  onPointClick,
+}: {
+  points: AIEvaluationTrendPoint[]
+  secondaryPoints?: AIEvaluationTrendPoint[]
+  secondaryLabel?: string
+  onPointClick?: (point: AIEvaluationTrendPoint) => void
+}) {
+  const domRef = useRef<HTMLDivElement | null>(null)
+  const p = useChartPalette()
+
+  useEffect(() => {
+    if (!domRef.current || points.length === 0) return
+    const chart = echarts.init(domRef.current)
+    const resize = () => chart.resize()
+    window.addEventListener('resize', resize)
+    const keyOf = (item: AIEvaluationTrendPoint) => item.generated_at || `#${item.id}`
+    const primaryMap = new Map(points.map((item) => [keyOf(item), item]))
+    const secondaryMap = new Map(secondaryPoints.map((item) => [keyOf(item), item]))
+    const keys = Array.from(new Set([
+      ...points.map(keyOf),
+      ...secondaryPoints.map(keyOf),
+    ])).sort()
+    const labels = keys.map((key) =>
+      key.startsWith('#') ? key : formatTimezone(key, 'MM-DD HH:mm'),
+    )
+    chart.setOption({
+      tooltip: {
+        trigger: 'axis',
+        formatter: (params: unknown) => {
+          const list = Array.isArray(params) ? params : [params]
+          const first = list[0] as { dataIndex?: number; name?: string }
+          const key = keys[first?.dataIndex ?? -1]
+          const formatPoint = (point: AIEvaluationTrendPoint | undefined) => point
+            ? [
+                `${point.branch ? `${point.branch} ` : ''}评分 ${point.trust_score ?? '—'}`,
+                `等级 ${point.trust_level || '—'} · 可上线 ${point.production_ready ? '是' : '否'}`,
+                `覆盖 ${point.run_count} 次 · 模型 ${point.llm_model || '—'}`,
+              ].join('<br/>')
+            : ''
+          const primary = primaryMap.get(key)
+          const secondary = secondaryMap.get(key)
+          if (!primary && !secondary) return String(first?.name || '')
+          return [
+            `<strong>${primary?.generated_at ? formatTimezone(primary.generated_at) : first?.name || ''}</strong>`,
+            primary ? `<span style="color:${p.brand}">${formatPoint(primary)}</span>` : '',
+            secondary ? `<span style="color:${p.info}">${secondaryLabel || secondary.branch || '对比分支'}：${formatPoint(secondary)}</span>` : '',
+          ].filter(Boolean).join('<br/>')
+        },
+      },
+      grid: { left: 48, right: 24, top: 36, bottom: 36 },
+      xAxis: {
+        type: 'category',
+        data: labels,
+        axisLabel: { fontSize: 11, color: p.textTertiary },
+        axisLine: { lineStyle: { color: p.axis } },
+        tickLine: { show: false },
+      },
+      yAxis: {
+        type: 'value',
+        min: 0,
+        max: 100,
+        axisLabel: { fontSize: 11, color: p.textTertiary },
+        splitLine: { lineStyle: { color: p.grid, type: 'dashed' } },
+      },
+      series: [{
+        type: 'line',
+        name: '可信度评分',
+        smooth: true,
+        connectNulls: true,
+        data: keys.map((key) => {
+          const item = primaryMap.get(key)
+          return {
+            value: item?.trust_score ?? null,
+            itemStyle: { color: scoreChartColor(item?.trust_score ?? null, p) },
+          }
+        }),
+        lineStyle: { width: 2, color: p.brand },
+        symbolSize: 7,
+        markLine: {
+          silent: true,
+          symbol: 'none',
+          lineStyle: { type: 'dashed', color: p.warning },
+          label: { formatter: '80 分', fontSize: 10, color: p.textTertiary },
+          data: [{ yAxis: 80 }, { yAxis: 60 }],
+        },
+      }, ...(secondaryPoints.length > 0 ? [{
+        type: 'line',
+        name: secondaryLabel || '对比分支',
+        smooth: true,
+        connectNulls: true,
+        data: keys.map((key) => {
+          const item = secondaryMap.get(key)
+          return {
+            value: item?.trust_score ?? null,
+            itemStyle: { color: scoreChartColor(item?.trust_score ?? null, p) },
+          }
+        }),
+        lineStyle: { width: 2, color: p.info, type: 'dashed' },
+        symbolSize: 6,
+      }] : [])],
+      legend: {
+        show: secondaryPoints.length > 0,
+        top: 0,
+        textStyle: { fontSize: 11, color: p.textSecondary },
+      },
+    })
+    chart.on('click', (params: unknown) => {
+      const data = params as { dataIndex?: number; seriesIndex?: number }
+      if (data.dataIndex == null) return
+      const key = keys[data.dataIndex]
+      const point = data.seriesIndex === 1 ? secondaryMap.get(key) : primaryMap.get(key)
+      if (point) onPointClick?.(point)
+    })
+    return () => {
+      window.removeEventListener('resize', resize)
+      chart.off('click')
+      chart.dispose()
+    }
+  }, [points, secondaryPoints, secondaryLabel, p, onPointClick])
+
+  if (points.length === 0) {
+    return (
+      <div className="ws-empty-state">
+        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无评估趋势数据" />
+      </div>
+    )
+  }
+  return <div ref={domRef} style={{ width: '100%', height: 280 }} />
+}
+
 interface TriggerFormValues {
   evaluation_type: string
   date_range: [Dayjs | null, Dayjs | null] | null
@@ -221,9 +506,9 @@ function TriggerFormSelector({
 function parseDataSummary(text: string): Array<{ key: string; value: string }> {
   const items: Array<{ key: string; value: string }> = []
   text.split('\n').forEach((line) => {
-    const idx = line.indexOf(':')
-    if (idx > 0) {
-      items.push({ key: line.slice(0, idx).trim(), value: line.slice(idx + 1).trim() })
+    const match = line.match(/^([^:：]+)[:：](.+)$/)
+    if (match) {
+      items.push({ key: match[1].trim(), value: match[2].trim() })
     }
   })
   return items
@@ -239,13 +524,14 @@ function formatJsonReport(content: string | null | undefined): string {
 }
 
 function LatestEvaluationPanel({
-  evaluation, reloadKey, compact, loading = false, workflows = [],
+  evaluation, reloadKey, compact, loading = false, workflows = [], onOpenSubtab,
 }: {
   evaluation: AIEvaluation | null
   reloadKey: number
   compact?: boolean
   loading?: boolean
   workflows?: Workflow[]
+  onOpenSubtab?: (key: string) => void
 }) {
   const [detailLoading, setDetailLoading] = useState(false)
   const [detail, setDetail] = useState<AIEvaluation | null>(null)
@@ -350,6 +636,26 @@ function LatestEvaluationPanel({
   }
 
   const summaryItems = dataSummaryText ? parseDataSummary(dataSummaryText) : []
+  const dimensionStats = Object.entries(breakdown || {}).map(([key, value]) => {
+    const max = dimensionMax[key] || 100
+    const ratio = max > 0 ? Math.max(0, Math.min(1, value / max)) : 0
+    return {
+      key,
+      label: dimensionMap[key] || key,
+      value,
+      max,
+      ratio,
+    }
+  })
+  const strengthLabels = dimensionStats
+    .filter((item) => item.ratio >= 0.8)
+    .map((item) => item.label)
+  const weakLabels = dimensionStats
+    .filter((item) => item.ratio < 0.6)
+    .sort((a, b) => a.ratio - b.ratio)
+    .map((item) => item.label)
+  const topRisk = ev.risk_factors?.[0]
+  const topRecommendation = ev.recommendations?.[0]
   const insightCount = [
     ev.findings?.length > 0,
     ev.risk_factors?.length > 0,
@@ -458,6 +764,33 @@ function LatestEvaluationPanel({
                 {ev.executive_summary}
               </Paragraph>
             )}
+            {(strengthLabels.length > 0
+              || weakLabels.length > 0
+              || topRisk
+              || topRecommendation) && (
+              <div style={{ marginTop: 12 }}>
+                <Text strong style={{ fontSize: 12, display: 'block', marginBottom: 6 }}>
+                  结论要点
+                </Text>
+                <Space wrap size={[8, 8]}>
+                  {strengthLabels.length > 0 && (
+                    <Tag color="success">优势维度：{strengthLabels.join('、')}</Tag>
+                  )}
+                  {weakLabels.length > 0 && (
+                    <Tag color="warning">需关注维度：{weakLabels.join('、')}</Tag>
+                  )}
+                  {topRisk && (
+                    <Tag color="error">首要风险：{topRisk.name}</Tag>
+                  )}
+                  {topRecommendation && (
+                    <Tag color="blue">
+                      首要建议：{topRecommendation.priority ? `[${topRecommendation.priority}] ` : ''}
+                      {topRecommendation.title}
+                    </Tag>
+                  )}
+                </Space>
+              </div>
+            )}
           </div>
         </div>
       </section>
@@ -472,16 +805,39 @@ function LatestEvaluationPanel({
                   <h3 className="release-inner-section__title">算法评分明细</h3>
                 </div>
                 <Descriptions column={1} size="small" bordered>
-                  {Object.entries(breakdown).map(([key, value]) => (
+                  {Object.entries(breakdown).map(([key, value]) => {
+                    const max = dimensionMax[key] || 100
+                    const ratio = max > 0 ? Math.max(0, Math.min(1, value / max)) : null
+                    const dimensionColor = ratioTextColor(ratio)
+                    return (
                     <Descriptions.Item
                       key={key}
                       label={`${dimensionMap[key] || key}${dimensionMax[key] ? `（满分 ${dimensionMax[key]}）` : ''}`}
                     >
-                      <Text strong style={{ color: scoreTextColor(value), fontVariantNumeric: 'tabular-nums' }}>
-                        {dimensionMax[key] ? `${value} / ${dimensionMax[key]}` : value}
-                      </Text>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <Text
+                          strong
+                          style={{
+                            color: dimensionColor,
+                            fontVariantNumeric: 'tabular-nums',
+                            minWidth: 58,
+                          }}
+                        >
+                          {dimensionMax[key] ? `${value} / ${dimensionMax[key]}` : value}
+                        </Text>
+                        {dimensionMax[key] ? (
+                          <Progress
+                            percent={Math.round(Math.max(0, Math.min(1, value / dimensionMax[key])) * 100)}
+                            showInfo={false}
+                            size="small"
+                            strokeColor={dimensionColor}
+                            style={{ flex: 1, marginBottom: 0 }}
+                          />
+                        ) : null}
+                      </div>
                     </Descriptions.Item>
-                  ))}
+                    )
+                  })}
                   <Descriptions.Item label="总分">
                     <Text strong style={{ color: scoreTextColor(score), fontSize: 16, fontVariantNumeric: 'tabular-nums' }}>
                       {score}
@@ -524,7 +880,7 @@ function LatestEvaluationPanel({
               {ev.findings?.length > 0 && (
                 <div className={paneClass}>
                   <div className="release-inner-section__header">
-                    <h3 className="release-inner-section__title">核心发现</h3>
+                    <h3 className="release-inner-section__title">核心发现（{ev.findings.length}）</h3>
                   </div>
                   {ev.findings.map((f) => (
                     <div key={f.id} className="release-hairline-row">
@@ -548,7 +904,7 @@ function LatestEvaluationPanel({
               {ev.risk_factors?.length > 0 && (
                 <div className={paneClass}>
                   <div className="release-inner-section__header">
-                    <h3 className="release-inner-section__title">风险因子</h3>
+                    <h3 className="release-inner-section__title">风险因子（{ev.risk_factors.length}）</h3>
                   </div>
                   {ev.risk_factors.map((r, i) => (
                     <div key={i} className="release-hairline-row">
@@ -565,24 +921,40 @@ function LatestEvaluationPanel({
               {ev.recommendations?.length > 0 && (
                 <div className={paneClass}>
                   <div className="release-inner-section__header">
-                    <h3 className="release-inner-section__title">改进建议</h3>
+                    <h3 className="release-inner-section__title">改进建议（{ev.recommendations.length}）</h3>
                   </div>
-                  {ev.recommendations.map((r, i) => (
-                    <div key={i} className="release-hairline-row">
-                      <Space>
-                        <Tag color={
-                          r.priority === 'high' ? 'error' :
-                          r.priority === 'medium' ? 'warning' : 'processing'
-                        }>
-                          {r.priority}
-                        </Tag>
-                        <Text strong>{r.title}</Text>
-                      </Space>
-                      <Paragraph style={{ marginTop: 2, marginBottom: 0, fontSize: 12, color: 'var(--text-secondary)' }}>
-                        {r.description}
-                      </Paragraph>
-                    </div>
-                  ))}
+                  {ev.recommendations.map((r, i) => {
+                    const target = inferGovernanceTarget(
+                      r.target_tab,
+                      `${r.title} ${r.description}`,
+                    )
+                    return (
+                      <div key={i} className="release-hairline-row">
+                        <Space>
+                          <Tag color={
+                            r.priority === 'high' ? 'error' :
+                            r.priority === 'medium' ? 'warning' : 'processing'
+                          }>
+                            {r.priority}
+                          </Tag>
+                          <Text strong>{r.title}</Text>
+                        </Space>
+                        <Paragraph style={{ marginTop: 2, marginBottom: 0, fontSize: 12, color: 'var(--text-secondary)' }}>
+                          {r.description}
+                        </Paragraph>
+                        {target && onOpenSubtab && (
+                          <Button
+                            size="small"
+                            type="link"
+                            style={{ paddingInline: 0, marginTop: 2 }}
+                            onClick={() => onOpenSubtab(target.key)}
+                          >
+                            前往{target.label}
+                          </Button>
+                        )}
+                      </div>
+                    )
+                  })}
                 </div>
               )}
             </div>
@@ -591,7 +963,7 @@ function LatestEvaluationPanel({
           {ev.data_quality_issues?.length > 0 && (
             <div className={insightCount > 0 ? 'release-split-footer' : paneClass}>
               <div className="release-inner-section__header">
-                <h3 className="release-inner-section__title">数据质量问题</h3>
+                <h3 className="release-inner-section__title">数据质量问题（{ev.data_quality_issues.length}）</h3>
               </div>
               <Space wrap>
                 {ev.data_quality_issues.map((issue, i) => (
@@ -622,7 +994,7 @@ function LatestEvaluationPanel({
 /* ===================== 历史评估列表 ===================== */
 
 function HistoryTable({
-  workflowId, branch, evaluationType, reloadKey, workflows,
+  workflowId, branch, evaluationType, reloadKey, workflows, onOpenSubtab,
 }: {
   workflowId: number | null
   branch: string | null
@@ -630,6 +1002,7 @@ function HistoryTable({
   onEvalClick: (ev: AIEvaluationSummary) => void
   reloadKey: number
   workflows: Workflow[]
+  onOpenSubtab?: (key: string) => void
 }) {
   const [loading, setLoading] = useState(false)
   const [evaluations, setEvaluations] = useState<AIEvaluationSummary[]>([])
@@ -642,7 +1015,11 @@ function HistoryTable({
   })
   const [pageSize, setPageSize] = useState(20)
   const [dateRangeFilter, setDateRangeFilter] = useState<[Dayjs | null, Dayjs | null] | null>(null)
+  const [trustFilter, setTrustFilter] = useState<string | undefined>()
+  const [minScore, setMinScore] = useState<number | null>(null)
+  const [maxScore, setMaxScore] = useState<number | null>(null)
   const [exporting, setExporting] = useState(false)
+  const [cleaningDemo, setCleaningDemo] = useState(false)
   const [viewingEv, setViewingEv] = useState<AIEvaluationSummary | null>(null)
   const [viewLoading, setViewLoading] = useState(false)
   const [viewDetail, setViewDetail] = useState<AIEvaluation | null>(null)
@@ -653,6 +1030,7 @@ function HistoryTable({
   const [compareOpen, setCompareOpen] = useState(false)
   const [compareLoading, setCompareLoading] = useState(false)
   const [compareData, setCompareData] = useState<AIEvaluation[]>([])
+  const [compareSummary, setCompareSummary] = useState<ReturnType<typeof buildCompareSummary> | null>(null)
   const requestIdRef = useRef(0)
 
   const page = pageState.workflowId === workflowId
@@ -671,6 +1049,9 @@ function HistoryTable({
       const result = await listEvaluations(workflowId, page, pageSize, {
         branch: branch || undefined,
         evaluation_type: evaluationType,
+        trust_level: trustFilter,
+        min_score: minScore ?? undefined,
+        max_score: maxScore ?? undefined,
         start_date: dateRangeFilter?.[0]?.format('YYYY-MM-DD'),
         end_date: dateRangeFilter?.[1]?.format('YYYY-MM-DD'),
       })
@@ -686,7 +1067,17 @@ function HistoryTable({
         setLoading(false)
       }
     }
-  }, [workflowId, branch, page, pageSize, evaluationType, dateRangeFilter])
+  }, [
+    workflowId,
+    branch,
+    page,
+    pageSize,
+    evaluationType,
+    dateRangeFilter,
+    trustFilter,
+    minScore,
+    maxScore,
+  ])
 
   useEffect(() => {
     void loadData()
@@ -736,6 +1127,9 @@ function HistoryTable({
         const result = await listEvaluations(workflowId, pageNo, 100, {
           branch: branch || undefined,
           evaluation_type: evaluationType,
+          trust_level: trustFilter,
+          min_score: minScore ?? undefined,
+          max_score: maxScore ?? undefined,
           start_date: dateRangeFilter?.[0]?.format('YYYY-MM-DD'),
           end_date: dateRangeFilter?.[1]?.format('YYYY-MM-DD'),
         })
@@ -801,11 +1195,52 @@ function HistoryTable({
         selectedEvalKeys.map((id) => getEvaluationDetail(id)),
       )
       setCompareData([first, second])
+      setCompareSummary(buildCompareSummary(first, second))
       setCompareOpen(true)
     } catch {
       message.error('加载对比评估详情失败')
     } finally {
       setCompareLoading(false)
+    }
+  }
+
+  const handleExportCompare = () => {
+    if (compareData.length !== 2 || !compareSummary) return
+    const escape = (value: unknown) => `"${String(value ?? '').replace(/"/g, '""')}"`
+    const rows: unknown[][] = [
+      ['评估结果对比', `A=#${compareData[0].id}`, `B=#${compareData[1].id}`],
+      ['指标', '评估 A', '评估 B', '差异'],
+      ...compareSummary.rows.map((row) => [row.metric, row.first, row.second, row.diff]),
+      [],
+      ['新增发现', compareSummary.addedFindings.join('；')],
+      ['减少发现', compareSummary.removedFindings.join('；')],
+      ['新增风险', compareSummary.addedRisks.join('；')],
+      ['减少风险', compareSummary.removedRisks.join('；')],
+      ['新增建议', compareSummary.addedRecommendations.join('；')],
+      ['减少建议', compareSummary.removedRecommendations.join('；')],
+    ]
+    const csv = rows.map((row) => row.map(escape).join(',')).join('\n')
+    const blob = new Blob([`\ufeff${csv}`], { type: 'text/csv;charset=utf-8;' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `ai_evaluation_compare_${compareData[0].id}_${compareData[1].id}.csv`
+    link.click()
+    URL.revokeObjectURL(url)
+    message.success('已导出评估对比结果')
+  }
+
+  const handleCleanupDemo = async () => {
+    setCleaningDemo(true)
+    try {
+      const result = await deleteDemoSeedEvaluations()
+      message.success(`已清理 ${result.deleted} 条演示评估数据`)
+      setSelectedEvalKeys([])
+      await loadData()
+    } catch {
+      message.error('清理演示数据失败，请确认管理员权限')
+    } finally {
+      setCleaningDemo(false)
     }
   }
 
@@ -931,6 +1366,43 @@ function HistoryTable({
             <Tag color="blue">
               {evaluationType === 'release_readiness' ? '发布就绪评估' : '可信度评估'}
             </Tag>
+            <Select
+              allowClear
+              placeholder="信任等级"
+              value={trustFilter}
+              onChange={(value) => {
+                setTrustFilter(value)
+                setPage(1)
+              }}
+              style={{ width: 110 }}
+              options={[
+                { value: 'high', label: '高' },
+                { value: 'medium', label: '中' },
+                { value: 'low', label: '低' },
+              ]}
+            />
+            <InputNumber
+              min={0}
+              max={100}
+              placeholder="最低分"
+              value={minScore}
+              onChange={(value) => {
+                setMinScore(value)
+                setPage(1)
+              }}
+              style={{ width: 88 }}
+            />
+            <InputNumber
+              min={0}
+              max={100}
+              placeholder="最高分"
+              value={maxScore}
+              onChange={(value) => {
+                setMaxScore(value)
+                setPage(1)
+              }}
+              style={{ width: 88 }}
+            />
             <RangePicker
               value={dateRangeFilter}
               onChange={(value) => {
@@ -957,6 +1429,16 @@ function HistoryTable({
             <Button icon={<ReloadOutlined />} onClick={() => { void loadData() }}>
               刷新
             </Button>
+            <Popconfirm
+              title="删除所有 generated_by=demo-seed 的评估记录？"
+              okText="清理"
+              cancelText="取消"
+              onConfirm={() => void handleCleanupDemo()}
+            >
+              <Button danger loading={cleaningDemo}>
+                清理演示数据
+              </Button>
+            </Popconfirm>
           </div>
         </div>
         <div className="ws-section-body">
@@ -1007,6 +1489,7 @@ function HistoryTable({
             evaluation={viewDetail}
             reloadKey={drawerKey}
             workflows={workflows}
+            onOpenSubtab={onOpenSubtab}
             compact
           />
         )}
@@ -1029,7 +1512,11 @@ function HistoryTable({
         title="评估结果对比"
         open={compareOpen}
         onCancel={() => setCompareOpen(false)}
-        footer={null}
+        footer={
+          <Button icon={<DownloadOutlined />} onClick={handleExportCompare}>
+            导出对比 CSV
+          </Button>
+        }
         width={1280}
         styles={{ body: { maxHeight: '74vh', overflowY: 'auto' } }}
       >
@@ -1049,6 +1536,77 @@ function HistoryTable({
                 {compareData[1].run_count - compareData[0].run_count}
               </Text>
             </Space>
+            {compareSummary && (
+              <>
+                <Table
+                  size="small"
+                  pagination={false}
+                  rowKey="metric"
+                  dataSource={compareSummary.rows}
+                  scroll={{ x: 'max-content' }}
+                  columns={[
+                    { title: '指标', dataIndex: 'metric', width: 160 },
+                    { title: '评估 A', dataIndex: 'first', width: 240 },
+                    { title: '评估 B', dataIndex: 'second', width: 240 },
+                    {
+                      title: '差异',
+                      dataIndex: 'diff',
+                      width: 120,
+                      render: (value: string) => (
+                        <Tag color={value === '一致' || value === '+0' ? 'default' : value === '不同' ? 'orange' : 'blue'}>
+                          {value}
+                        </Tag>
+                      ),
+                    },
+                  ]}
+                />
+                {(compareSummary.addedFindings.length > 0
+                  || compareSummary.removedFindings.length > 0
+                  || compareSummary.addedRisks.length > 0
+                  || compareSummary.removedRisks.length > 0
+                  || compareSummary.addedRecommendations.length > 0
+                  || compareSummary.removedRecommendations.length > 0) && (
+                  <Space direction="vertical" size={4}>
+                    {compareSummary.addedFindings.length > 0 && (
+                      <Text style={{ fontSize: 12 }}>
+                        <Tag color="green">新增发现</Tag>
+                        {compareSummary.addedFindings.join('；')}
+                      </Text>
+                    )}
+                    {compareSummary.removedFindings.length > 0 && (
+                      <Text style={{ fontSize: 12 }}>
+                        <Tag color="red">减少发现</Tag>
+                        {compareSummary.removedFindings.join('；')}
+                      </Text>
+                    )}
+                    {compareSummary.addedRisks.length > 0 && (
+                      <Text style={{ fontSize: 12 }}>
+                        <Tag color="orange">新增风险</Tag>
+                        {compareSummary.addedRisks.join('；')}
+                      </Text>
+                    )}
+                    {compareSummary.removedRisks.length > 0 && (
+                      <Text style={{ fontSize: 12 }}>
+                        <Tag color="green">减少风险</Tag>
+                        {compareSummary.removedRisks.join('；')}
+                      </Text>
+                    )}
+                    {compareSummary.addedRecommendations.length > 0 && (
+                      <Text style={{ fontSize: 12 }}>
+                        <Tag color="blue">新增建议</Tag>
+                        {compareSummary.addedRecommendations.join('；')}
+                      </Text>
+                    )}
+                    {compareSummary.removedRecommendations.length > 0 && (
+                      <Text style={{ fontSize: 12 }}>
+                        <Tag>减少建议</Tag>
+                        {compareSummary.removedRecommendations.join('；')}
+                      </Text>
+                    )}
+                  </Space>
+                )}
+              </>
+            )}
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
               {compareData.map((item) => (
                 <div key={item.id}>
@@ -1059,6 +1617,7 @@ function HistoryTable({
                     evaluation={item}
                     reloadKey={0}
                     workflows={workflows}
+                    onOpenSubtab={onOpenSubtab}
                     compact
                   />
                 </div>
@@ -1080,6 +1639,7 @@ interface AIEvaluationTabProps {
   onWorkflowChange?: (id: number | null) => void
   selectedBranch?: string | null
   onBranchChange?: (branch: string | null) => void
+  onOpenSubtab?: (key: string) => void
 }
 
 interface PendingEvaluationTask {
@@ -1099,12 +1659,21 @@ export default function AIEvaluationTab({
   onWorkflowChange,
   selectedBranch,
   onBranchChange,
+  onOpenSubtab,
 }: AIEvaluationTabProps) {
   const [latest, setLatest] = useState<AIEvaluation | null>(null)
   const [latestLoading, setLatestLoading] = useState(false)
   const [latestError, setLatestError] = useState<string | null>(null)
   const [dataOverview, setDataOverview] = useState<ThirdPartyModuleOverview | null>(null)
   const [branchOptions, setBranchOptions] = useState<string[]>([])
+  const [trendPoints, setTrendPoints] = useState<AIEvaluationTrendPoint[]>([])
+  const [secondaryTrendPoints, setSecondaryTrendPoints] = useState<AIEvaluationTrendPoint[]>([])
+  const [trendLoading, setTrendLoading] = useState(false)
+  const [trendDays, setTrendDays] = useState(90)
+  const [compareBranch, setCompareBranch] = useState<string | undefined>()
+  const [trendDetail, setTrendDetail] = useState<AIEvaluation | null>(null)
+  const [trendDetailOpen, setTrendDetailOpen] = useState(false)
+  const [trendDetailLoading, setTrendDetailLoading] = useState(false)
   const [reloadKey, setReloadKey] = useState(0)
   const [triggerLoading, setTriggerLoading] = useState(false)
   const [pendingTask, setPendingTask] = useState<PendingEvaluationTask | null>(null)
@@ -1191,6 +1760,68 @@ export default function AIEvaluationTab({
       })
     return () => { cancelled = true }
   }, [aiWorkflowId])
+
+  const loadTrend = useCallback(async () => {
+    if (!aiWorkflowId) {
+      setTrendPoints([])
+      setSecondaryTrendPoints([])
+      return
+    }
+    setTrendLoading(true)
+    try {
+      const [primary, secondary] = await Promise.all([
+        getEvaluationTrend(
+          aiWorkflowId,
+          selectedBranch ?? null,
+          evalType,
+          trendDays,
+        ),
+        compareBranch
+          ? getEvaluationTrend(
+            aiWorkflowId,
+            compareBranch,
+            evalType,
+            trendDays,
+          )
+          : Promise.resolve({ points: [] }),
+      ])
+      setTrendPoints(primary.points || [])
+      setSecondaryTrendPoints(secondary.points || [])
+    } catch {
+      setTrendPoints([])
+      setSecondaryTrendPoints([])
+    } finally {
+      setTrendLoading(false)
+    }
+  }, [aiWorkflowId, selectedBranch, evalType, trendDays, compareBranch])
+
+  useEffect(() => {
+    void loadTrend()
+  }, [loadTrend, reloadKey])
+
+  useEffect(() => {
+    if (compareBranch && selectedBranch && compareBranch === selectedBranch) {
+      setCompareBranch(undefined)
+    }
+  }, [compareBranch, selectedBranch])
+
+  const handleTrendPointClick = useCallback(async (point: AIEvaluationTrendPoint) => {
+    setTrendDetailOpen(true)
+    setTrendDetail(null)
+    setTrendDetailLoading(true)
+    try {
+      setTrendDetail(await getEvaluationDetail(point.id))
+    } catch {
+      setTrendDetailOpen(false)
+      message.error('加载评估详情失败')
+    } finally {
+      setTrendDetailLoading(false)
+    }
+  }, [])
+
+  const handleTrendChartClick = useCallback((point: AIEvaluationTrendPoint) => {
+    void handleTrendPointClick(point)
+  }, [handleTrendPointClick])
 
   // Poll cleanly while an async evaluation is running; pause when tab hidden, stop on completion/unmount.
   useEffect(() => {
@@ -1473,6 +2104,61 @@ export default function AIEvaluationTab({
         />
       )}
 
+      <section className="ws-section-card ws-section-card--compact" aria-label="评分趋势">
+        <div className="ws-section-header">
+          <div className="ws-section-header__copy">
+            <h3 className="ws-section-title">
+              评分趋势{selectedBranch ? `（${selectedBranch}）` : '（全部分支）'}
+            </h3>
+          </div>
+          <div className="ws-section-actions">
+            <Select
+              size="small"
+              allowClear
+              showSearch
+              placeholder="对比分支（可选）"
+              value={compareBranch}
+              onChange={setCompareBranch}
+              disabled={branchOptions.length === 0}
+              style={{ width: 150 }}
+              options={branchOptions
+                .filter((name) => name !== selectedBranch)
+                .map((name) => ({
+                  value: name,
+                  label: `对比 ${name}`,
+                  disabled: Boolean(selectedBranch) && name === selectedBranch,
+                }))}
+            />
+            <Select
+              size="small"
+              value={trendDays}
+              onChange={setTrendDays}
+              style={{ width: 100 }}
+              options={[
+                { value: 7, label: '近 7 天' },
+                { value: 30, label: '近 30 天' },
+                { value: 90, label: '近 90 天' },
+              ]}
+            />
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              {evalType === 'release_readiness' ? '发布就绪评估' : '可信度评估'}
+            </Text>
+            <Button size="small" icon={<ReloadOutlined />} onClick={() => void loadTrend()}>
+              刷新
+            </Button>
+          </div>
+        </div>
+        <div className="ws-section-body" style={{ position: 'relative' }}>
+          {trendLoading && <RefreshProgress label="正在加载评分趋势" />}
+          <EvaluationTrendChart
+            points={trendPoints}
+            secondaryPoints={secondaryTrendPoints}
+            secondaryLabel={compareBranch}
+            onPointClick={handleTrendChartClick}
+          />
+        </div>
+      </section>
+
       {latestError && (
         <Alert
           type="error"
@@ -1493,7 +2179,25 @@ export default function AIEvaluationTab({
         reloadKey={reloadKey}
         loading={latestLoading}
         workflows={workflows}
+        onOpenSubtab={onOpenSubtab}
       />
+
+      <Drawer
+        title="评估报告详情"
+        className="release-eval-drawer"
+        open={trendDetailOpen}
+        onClose={() => setTrendDetailOpen(false)}
+        width="min(1320px, calc(100vw - 32px))"
+      >
+        <LatestEvaluationPanel
+          evaluation={trendDetail}
+          reloadKey={0}
+          loading={trendDetailLoading}
+          workflows={workflows}
+          onOpenSubtab={onOpenSubtab}
+          compact
+        />
+      </Drawer>
 
       {/* History Table */}
       <HistoryTable
@@ -1503,6 +2207,7 @@ export default function AIEvaluationTab({
         onEvalClick={() => {}}
         reloadKey={reloadKey}
         workflows={workflows}
+        onOpenSubtab={onOpenSubtab}
       />
     </div>
   )

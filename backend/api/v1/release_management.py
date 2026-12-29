@@ -18,7 +18,7 @@ from fastapi import (
     Response,
     UploadFile,
 )
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from starlette.responses import StreamingResponse
 
 from api.deps import CurrentUser, DbSession
@@ -720,10 +720,13 @@ async def get_overview(
     current_user: CurrentUser,
     workflow_ids: str = Query(None, description="逗号分隔的 workflow ID 列表"),
     days_back: int = Query(30, ge=1, le=365),
+    branch: str | None = Query(None),
 ):
     ids = [int(x.strip()) for x in workflow_ids.split(",") if x.strip()] if workflow_ids else None
     svc = ReleaseManagementService(db, _make_github())
-    return await svc.get_overview(workflow_ids=ids, days_back=days_back)
+    return await svc.get_overview(
+        workflow_ids=ids, days_back=days_back, branch=branch
+    )
 
 
 @router.get("/release-management/runs")
@@ -1662,6 +1665,9 @@ async def list_evaluations(
     workflow_id: int = Query(None),
     branch: str | None = Query(None),
     evaluation_type: str | None = Query(None),
+    trust_level: str | None = Query(None),
+    min_score: float | None = Query(None, ge=0, le=100),
+    max_score: float | None = Query(None, ge=0, le=100),
     start_date: str | None = Query(None),
     end_date: str | None = Query(None),
     page: int = Query(1, ge=1),
@@ -1674,6 +1680,12 @@ async def list_evaluations(
         conditions.append(ReleaseAIEvaluation.branch == branch)
     if evaluation_type:
         conditions.append(ReleaseAIEvaluation.evaluation_type == evaluation_type)
+    if trust_level:
+        conditions.append(ReleaseAIEvaluation.trust_level == trust_level)
+    if min_score is not None:
+        conditions.append(ReleaseAIEvaluation.trust_score >= min_score)
+    if max_score is not None:
+        conditions.append(ReleaseAIEvaluation.trust_score <= max_score)
     if start_date:
         try:
             start_day = date.fromisoformat(start_date)
@@ -1726,6 +1738,66 @@ async def list_evaluations(
         "total": total,
         "page": page,
         "page_size": page_size,
+    }
+
+
+@router.delete("/release-management/evaluations/demo-seed")
+async def delete_demo_seed_evaluations(
+    db: DbSession,
+    current_user: CurrentUser,
+):
+    if current_user.role not in ("admin", "super_admin"):
+        raise HTTPException(403, "仅管理员可清理演示评估数据")
+    result = await db.execute(
+        delete(ReleaseAIEvaluation).where(
+            ReleaseAIEvaluation.generated_by == "demo-seed"
+        )
+    )
+    await db.commit()
+    return {"deleted": int(result.rowcount or 0)}
+
+
+@router.get("/release-management/evaluations/trend")
+async def get_evaluation_trend(
+    db: DbSession,
+    current_user: CurrentUser,
+    workflow_id: int = Query(...),
+    branch: str | None = Query(None),
+    evaluation_type: str = Query("trustworthiness"),
+    days: int = Query(90, ge=1, le=365),
+):
+    since = datetime.now(UTC) - timedelta(days=days)
+    conditions = [
+        ReleaseAIEvaluation.workflow_id == workflow_id,
+        ReleaseAIEvaluation.evaluation_type == evaluation_type,
+        ReleaseAIEvaluation.generated_at >= since,
+    ]
+    if branch:
+        conditions.append(ReleaseAIEvaluation.branch == branch)
+    rows = list((await db.execute(
+        select(ReleaseAIEvaluation)
+        .where(*conditions)
+        .order_by(ReleaseAIEvaluation.generated_at.asc())
+        .limit(300)
+    )).scalars().all())
+    return {
+        "workflow_id": workflow_id,
+        "branch": branch,
+        "evaluation_type": evaluation_type,
+        "days": days,
+        "points": [
+            {
+                "id": item.id,
+                "generated_at": item.generated_at.isoformat() if item.generated_at else None,
+                "trust_score": item.trust_score,
+                "trust_level": item.trust_level,
+                "production_ready": item.production_ready,
+                "run_count": item.run_count,
+                "llm_model": item.llm_model,
+                "branch": item.branch,
+            }
+            for item in rows
+        ],
     }
 
 
@@ -1792,15 +1864,22 @@ async def _build_evaluation_detail(e) -> dict:
 
 
 async def _load_export_data(
-    db: DbSession, workflow_ids: list[int], limit: int = 100
+    db: DbSession,
+    workflow_ids: list[int],
+    limit: int = 100,
+    branch: str | None = None,
 ) -> tuple[str, dict, list[dict], list[dict]]:
     """Load shared data for PDF/Excel export: (workflow_name, overview, runs, groups)"""
     from release_management.analyzer import ReleaseAnalyzer
 
     svc = ReleaseManagementService(db, _make_github())
-    overview = await svc.get_overview(workflow_ids=workflow_ids, days_back=30)
+    overview = await svc.get_overview(
+        workflow_ids=workflow_ids, days_back=30, branch=branch
+    )
 
-    runs_data = await svc.get_runs(workflow_ids=workflow_ids, page=1, page_size=500)
+    runs_data = await svc.get_runs(
+        workflow_ids=workflow_ids, branch=branch, page=1, page_size=500
+    )
     runs = runs_data.get("runs", [])
 
     wf_result = await db.execute(
@@ -1810,12 +1889,15 @@ async def _load_export_data(
     )
     wf_name = wf_result.scalar_one_or_none() or "构建分析"
 
-    run_records = (await db.execute(
+    run_stmt = (
         select(ReleaseBuildRun)
         .where(ReleaseBuildRun.workflow_id.in_(workflow_ids))
         .order_by(ReleaseBuildRun.created_at_remote.desc())
         .limit(limit)
-    )).scalars().all()
+    )
+    if branch:
+        run_stmt = run_stmt.where(ReleaseBuildRun.branch == branch)
+    run_records = (await db.execute(run_stmt)).scalars().all()
 
     analyzer = ReleaseAnalyzer(db)
     all_groups = []
@@ -1853,6 +1935,7 @@ async def export_excel(
     current_user: CurrentUser,
     workflow_ids: str = Query(None),
     days_back: int = Query(30, ge=1, le=365),
+    branch: str | None = Query(None),
 ):
     from io import BytesIO
 
@@ -1861,7 +1944,9 @@ async def export_excel(
         select(ReleaseWorkflow.id).where(ReleaseWorkflow.enabled)
     )).all()]
 
-    wf_name, overview, runs, all_groups = await _load_export_data(db, ids)
+    wf_name, overview, runs, all_groups = await _load_export_data(
+        db, ids, branch=branch
+    )
 
     rg = ReportGenerator()
     excel_bytes = await rg.generate_excel(**_build_report_kwargs(wf_name, overview, runs, all_groups))
@@ -1879,6 +1964,7 @@ async def export_pdf(
     current_user: CurrentUser,
     days_back: int = Query(30, ge=1, le=365),
     workflow_ids: str | None = Query(None),
+    branch: str | None = Query(None),
 ):
     """导出 PDF 分析报告"""
     from io import BytesIO
@@ -1888,7 +1974,9 @@ async def export_pdf(
         select(ReleaseWorkflow.id).where(ReleaseWorkflow.enabled)
     )).all()]
 
-    wf_name, overview, runs, all_groups = await _load_export_data(db, ids)
+    wf_name, overview, runs, all_groups = await _load_export_data(
+        db, ids, branch=branch
+    )
 
     rg = ReportGenerator()
     pdf_bytes, filename = await rg.generate_pdf(**_build_report_kwargs(wf_name, overview, runs, all_groups))
