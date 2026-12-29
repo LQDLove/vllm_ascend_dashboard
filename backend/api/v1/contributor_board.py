@@ -431,6 +431,8 @@ async def cancel_sync(
     _access: CurrentSuperAdminUser,
 ):
     """取消/终止正在运行的同步任务（管理员可见）"""
+    from datetime import UTC, datetime, timedelta
+
     from sqlalchemy import text
     from sqlalchemy import update as sa_update
 
@@ -445,16 +447,6 @@ async def cancel_sync(
         raise ValidationError(f"Sync record {record_id} status={sync_record.status}, cannot cancel")
     if sync_record.status == "cancelled":
         return {"success": True, "message": "任务已取消"}
-    if sync_record.status == "cancelling":
-        return {"success": True, "message": "取消请求已发送，等待任务退出"}
-
-    # 更新 contributor_sync_records
-    await db.execute(
-        sa_update(ContributorSyncRecord)
-        .where(ContributorSyncRecord.id == record_id)
-        .values(status="cancelling", progress_message="取消请求已发送，等待任务退出")
-    )
-    await db.commit()
 
     # 取消对应的 background task：
     # 1. 优先使用 contributor_sync_records.background_task_id（新版直接关联）
@@ -487,7 +479,49 @@ async def cancel_sync(
     else:
         logger.info("No background task found for sync record %d (可能从未启动)", record_id)
 
-    return {"success": True, "message": "任务已取消"}
+    # 进程内后台任务在部署/重启后会消失。若租约已过期，直接把记录落为
+    # cancelled，否则记录会永远停在 cancelling，并继续阻塞后续同步。
+    now = datetime.now(UTC)
+
+    def _as_utc(value):
+        if value is None:
+            return None
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+    lease = _as_utc(sync_record.lease_expires_at)
+    heartbeat_at = _as_utc(sync_record.heartbeat_at)
+    created_at = _as_utc(sync_record.created_at)
+    lease_expired = (
+        (lease is not None and lease < now)
+        or (lease is None and heartbeat_at is not None and heartbeat_at < now - timedelta(minutes=15))
+        or (lease is None and heartbeat_at is None and created_at is not None
+            and created_at < now - timedelta(minutes=15))
+    )
+
+    if lease_expired:
+        await db.execute(
+            sa_update(ContributorSyncRecord)
+            .where(ContributorSyncRecord.id == record_id)
+            .values(
+                status="cancelled",
+                progress_message="任务已取消（执行进程已退出）",
+                completed_at=now,
+            )
+        )
+        await db.commit()
+        logger.warning("Finalized dead cancelling sync record %d as cancelled", record_id)
+        return {"success": True, "message": "任务已取消"}
+
+    if sync_record.status == "cancelling":
+        return {"success": True, "message": "取消请求已发送，等待任务退出"}
+
+    await db.execute(
+        sa_update(ContributorSyncRecord)
+        .where(ContributorSyncRecord.id == record_id)
+        .values(status="cancelling", progress_message="取消请求已发送，等待任务退出")
+    )
+    await db.commit()
+    return {"success": True, "message": "取消请求已发送，等待任务退出"}
 
 
 # ---- 角色统计（管理员可见）----

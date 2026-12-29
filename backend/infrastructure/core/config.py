@@ -21,6 +21,8 @@ class Settings(BaseSettings):
     # GitHub 配置
     # Optional bootstrap value; runtime changes are stored in MySQL.
     GITHUB_TOKEN: str = ""
+    # 贡献者采集时并发预取 PR 详情的批大小，复用 Token 池提高吞吐。
+    CONTRIBUTOR_PR_PREFETCH: int = 4
     GITHUB_OWNER: str = "vllm-project"
     GITHUB_REPO: str = "vllm-ascend"
     # GitHub Webhook HMAC 密钥；为空时拒绝 webhook 请求（fail-closed）

@@ -176,6 +176,7 @@ class ContributorSyncCollector:
         # 扫到旧 PR 后重复累加计数。日度明细仍按 updated_at 正常刷新。
         self._profile_since: datetime | None = None
         self._full_sync = False
+        self._details_cache: dict[int, tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]] = {}
 
     # ── 入口方法 ──────────────────────────────────────────────────
 
@@ -307,6 +308,18 @@ class ContributorSyncCollector:
                     except Exception:
                         pass
 
+                # 每批预取 PR 详情，把 GitHub 网络等待并行化；DB 写入仍在
+                # 主循环串行完成，避免并发写同一 session。
+                batch_size = max(1, int(getattr(settings, "CONTRIBUTOR_PR_PREFETCH", 4) or 4))
+                if (idx - 1) % batch_size == 0:
+                    batch_numbers = [
+                        item.get("number")
+                        for item in prs[idx - 1:idx - 1 + batch_size]
+                        if item.get("number") is not None
+                        and not (resumed and item.get("number") in pr_numbers_seen)
+                    ]
+                    await self._prefetch_pr_details(batch_numbers)
+
                 # 断点续跑：跳过已完成的 PR
                 if resumed and pr_number in pr_numbers_seen:
                     skipped += 1
@@ -424,10 +437,29 @@ class ContributorSyncCollector:
     async def _fetch_pr_details(
         self, pr_number: int
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
-        """并发拉取单个 PR 的 reviews / commits / files（3 路并行）。"""
+        """优先取预取缓存，否则并发拉取 reviews / commits / files。"""
+        cached = self._details_cache.pop(pr_number, None)
+        if cached is not None:
+            return cached
         return await self.github.get_pr_details_concurrent(
             self.owner, self.repo, pr_number
         )
+
+    async def _prefetch_pr_details(self, pr_numbers: list[int]) -> None:
+        """按批并发预取 PR 详情，数据库写入仍由主循环串行完成。"""
+        if not pr_numbers:
+            return
+        results = await asyncio.gather(
+            *(self.github.get_pr_details_concurrent(self.owner, self.repo, number)
+              for number in pr_numbers),
+            return_exceptions=True,
+        )
+        for number, details in zip(pr_numbers, results, strict=False):
+            if isinstance(details, Exception):
+                # 预取失败不消耗重试次数，处理到该 PR 时再按正常流程请求。
+                logger.warning("Prefetch PR #%s details failed: %s", number, details)
+                continue
+            self._details_cache[number] = details
 
     async def _record_review_event(
         self, review: dict[str, Any], pr_number: int
@@ -1934,6 +1966,10 @@ async def sync_full_task_func(params: dict, tracker) -> dict:
     full_resync = params.get("sync_type") == "full"
     use_repo_cursors = bool(params.get("use_repo_cursors"))
 
+    from infrastructure.core.github_config import load_github_runtime_config
+
+    await load_github_runtime_config()
+
     since_dt = datetime.fromisoformat(since_s) if since_s else None
     until_dt = datetime.fromisoformat(until_s) if until_s else None
 
@@ -2449,6 +2485,10 @@ async def backfill_daily_task_func(params: dict, tracker) -> None:
 
     since_dt = _dt.fromisoformat(since_s) if since_s else None
     until_dt = _dt.fromisoformat(until_s) if until_s else None
+
+    from infrastructure.core.github_config import load_github_runtime_config
+
+    await load_github_runtime_config()
 
     async def _progress(pct: int, msg: str):
         # 更新 background_task_records（tracker）+ contributor_sync_records（业务）

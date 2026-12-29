@@ -15,6 +15,16 @@ _CREDENTIAL_ENV_NAMES = {
     "GITHUB_ACTIONS_REPORT_TOKEN",
 }
 
+_runtime_token_pool: tuple[str, ...] = ()
+_runtime_pool_initialized = False
+
+
+def set_global_github_token_pool(tokens: list[str], *, initialized: bool = True) -> None:
+    """由系统配置加载器注入运行时 Token 池，不读取任何文件或环境变量池。"""
+    global _runtime_token_pool, _runtime_pool_initialized
+    _runtime_token_pool = tuple(token for token in tokens if token)
+    _runtime_pool_initialized = initialized
+
 
 def environment_without_github_credentials() -> dict[str, str]:
     return {key: value for key, value in os.environ.items() if key.upper() not in _CREDENTIAL_ENV_NAMES}
@@ -48,7 +58,22 @@ def global_github_credential(
 
 
 def global_github_configured(*, prefer_environment: bool = False) -> bool:
-    return bool(global_github_credential(prefer_environment=prefer_environment))
+    return bool(global_github_credentials(prefer_environment=prefer_environment))
+
+
+def global_github_credentials(
+    candidate: str | None = None, *, prefer_environment: bool = False,
+) -> list[GitHubCredential]:
+    """返回可用 GitHub 凭据列表。
+
+    Token 池由系统配置加密存储后注入运行时；未初始化时回退到单 Token
+    启动配置。
+    """
+    if candidate is not None:
+        return [global_github_credential(candidate)]
+    if _runtime_pool_initialized:
+        return [GitHubCredential("global", value) for value in _runtime_token_pool]
+    return [global_github_credential(None, prefer_environment=prefer_environment)]
 
 
 def daily_github_credential(
