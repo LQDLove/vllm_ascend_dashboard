@@ -61,6 +61,9 @@ from database.migrations.notifications import (
 from database.migrations.notifications import (
     run as migrate_notifications,
 )
+from database.migrations.user_feedbacks import (
+    ensure_user_feedbacks,
+)
 from database.migrations.user_oauth_accounts import (
     ensure_user_oauth_accounts,
 )
@@ -114,6 +117,7 @@ async def create_tables_with_latest_schema() -> None:
         # The ORM target is local users; pre-create the split-DB table against the base table.
         await ensure_notification_contacts(connection, view_only=True)
         await ensure_user_oauth_accounts(connection, view_only=True)
+        await ensure_user_feedbacks(connection, view_only=True)
         await ensure_iam_user_view_tables(connection)
         await connection.run_sync(Base.metadata.create_all)
     await _ensure_github_cache()

@@ -16,6 +16,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -190,6 +191,55 @@ class UserOAuthAccount(Base):
     updated_at = Column(TIMESTAMP, default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC))
 
     user = relationship("User", back_populates="oauth_accounts")
+
+
+class UserFeedback(Base):
+    """用户意见反馈表"""
+    __tablename__ = "user_feedbacks"
+
+    id = Column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    username = Column(String(64), nullable=False, index=True)
+    category = Column(String(32), nullable=False, default="feature", index=True)  # feature, bug, ux, other
+    title = Column(String(120), nullable=False)
+    content = Column(Text, nullable=False)
+    page_path = Column(String(255), nullable=True)
+    page_title = Column(String(120), nullable=True)
+    client_info = Column(String(255), nullable=True)
+    status = Column(String(24), nullable=False, default="pending", index=True)  # pending, in_progress, adopted, resolved, closed
+    admin_reply = Column(Text, nullable=True)
+    replied_by_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    replied_by_username = Column(String(64), nullable=True)
+    replied_at = Column(TIMESTAMP, nullable=True)
+    created_at = Column(TIMESTAMP, default=lambda: datetime.now(UTC), index=True)
+    updated_at = Column(TIMESTAMP, default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC))
+
+    attachments = relationship(
+        "UserFeedbackAttachment",
+        back_populates="feedback",
+        cascade="all, delete-orphan",
+        order_by="UserFeedbackAttachment.id",
+    )
+
+
+class UserFeedbackAttachment(Base):
+    """用户意见反馈图片附件表"""
+    __tablename__ = "user_feedback_attachments"
+
+    id = Column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
+    feedback_id = Column(
+        BigInteger().with_variant(Integer, "sqlite"),
+        ForeignKey("user_feedbacks.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    filename = Column(String(255), nullable=False)
+    content_type = Column(String(64), nullable=False)
+    size_bytes = Column(Integer, nullable=False)
+    data = Column(LargeBinary().with_variant(mysql.MEDIUMBLOB, "mysql"), nullable=False)
+    created_at = Column(TIMESTAMP, default=lambda: datetime.now(UTC))
+
+    feedback = relationship("UserFeedback", back_populates="attachments")
 
 
 class ModelConfig(Base):

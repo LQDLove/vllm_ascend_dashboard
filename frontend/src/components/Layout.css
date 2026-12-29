@@ -852,7 +852,7 @@ html {
 }
 
 @media (max-width: 720px), (min-width: 1025px) and (max-width: 1120px) {
-  .diagnosis-label,
+  .feedback-trigger-label,
   .user-copy,
   .user-menu-chevron {
     display: none;

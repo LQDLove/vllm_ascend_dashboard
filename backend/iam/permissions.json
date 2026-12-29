@@ -7,6 +7,7 @@
   {"code":"self.password","name":"修改本人密码","feature":"身份与外部调用","level":"N","description":"校验旧凭据并撤销旧会话","requires":[]},
   {"code":"entry.oauth","name":"GitHub登录","feature":"身份与外部调用","level":"N","description":"分步校验，回调验证一次性状态和意图","requires":[]},
   {"code":"self.oauth","name":"绑定或解绑GitHub","feature":"身份与外部调用","level":"N","description":"核验当前账号，保留至少一种登录方式","requires":[]},
+  {"code":"self.feedback","name":"提交与查看本人反馈","feature":"身份与外部调用","level":"N","description":"所有登录用户可提交反馈并查看本人反馈处理进度","requires":[]},
   {"code":"share.ci.read","name":"读取分享的分析报告","feature":"身份与外部调用","level":"N","description":"限令牌指定对象、期限和阅读能力","requires":[]},
   {"code":"share.ci.download","name":"下载分享的分析报告","feature":"身份与外部调用","level":"N","description":"另查下载能力","requires":[]},
   {"code":"consumer.claim","name":"领取通知","feature":"身份与外部调用","level":"N","description":"专用服务身份，领取会改变状态","requires":[]},
@@ -275,5 +276,7 @@
   {"code":"digest.generate","name":"生成日报草稿","feature":"运行日报推送","level":"S","description":"仅超管，敏感变更需确认并留痕","requires":["digest.read"]},
   {"code":"digest.send","name":"发送或触发日报","feature":"运行日报推送","level":"S","description":"仅超管，敏感变更需确认并留痕","requires":["digest.read"]},
   {"code":"github.audit.read","name":"查看GitHub 操作记录","feature":"GitHub 操作记录","level":"M","description":"只读脱敏外部操作，不能代替授权审计","requires":[]},
+  {"code":"feedback.read","name":"查看意见反馈","feature":"意见反馈","level":"M","description":"查看所有用户提交的意见反馈与处理记录","requires":[]},
+  {"code":"feedback.manage","name":"处理与回复意见反馈","feature":"意见反馈","level":"M","description":"更新意见反馈处理状态、填写回复或清理无效记录","requires":["feedback.read"]},
   {"code":"release.approve","name":"审批基线变更","feature":"发布件管理","level":"S","description":"核对申请人及目标后审批或拒绝","requires":["release.read"]}
 ]

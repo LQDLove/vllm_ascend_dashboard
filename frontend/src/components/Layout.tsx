@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { memo, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useOptimistic, useRef, useState } from 'react'
+import { lazy, memo, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useOptimistic, useRef, useState } from 'react'
 import { Outlet, useLocation, useNavigate, useNavigationType } from 'react-router-dom'
 import {
   App as AntdApp,
@@ -14,7 +14,6 @@ import {
   Tooltip,
 } from 'antd'
 import {
-  AlertOutlined,
   DownOutlined,
   GithubOutlined,
   LockOutlined,
@@ -22,6 +21,7 @@ import {
   MenuFoldOutlined,
   MenuOutlined,
   MenuUnfoldOutlined,
+  MessageOutlined,
   RightOutlined,
   SearchOutlined,
 } from '@ant-design/icons'
@@ -56,6 +56,8 @@ import ChangePasswordModal from './ChangePasswordModal'
 import AppearanceSettings from './AppearanceSettings'
 import CommandPalette from './CommandPalette'
 import ErrorBoundary from './ErrorBoundary'
+
+const FeedbackModal = lazy(() => import('./FeedbackModal'))
 import {
   flattenNavigationCommands,
   isApplePlatform,
@@ -307,7 +309,10 @@ function Workspace({
 }: React.ComponentProps<typeof AppearanceSettings> & { onToggleTheme: () => void }) {
   const { message: appMessage, modal: appModal } = AntdApp.useApp()
   const [changePasswordModalOpen, setChangePasswordModalOpen] = useState(false)
+  const [feedbackModalOpen, setFeedbackModalOpen] = useState(false)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  const handleOpenFeedback = useCallback(() => setFeedbackModalOpen(true), [])
+  const handleCloseFeedback = useCallback(() => setFeedbackModalOpen(false), [])
   const [drawerOpenedOnce, setDrawerOpenedOnce] = useState(false)
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('navigation_collapsed') === 'true')
   const navigate = useNavigate()
@@ -683,24 +688,20 @@ function Workspace({
                 </Button>
               </Tooltip>
             )}
-            {can('diagnosis.read') && (
-              <Tooltip
-                title="进入 AI 问题定位"
-                placement="bottom"
-                styles={HEADER_TOOLTIP_STYLES}
+            <Tooltip
+              title="提交意见反馈或查看处理进度"
+              placement="bottom"
+              styles={HEADER_TOOLTIP_STYLES}
+            >
+              <Button
+                icon={<MessageOutlined />}
+                onClick={handleOpenFeedback}
+                className="header-action-button"
+                aria-label="打开意见反馈"
               >
-                <Button
-                  icon={<AlertOutlined />}
-                  onMouseEnter={() => preloadRoute('/issue-diagnosis')}
-                  onFocus={() => preloadRoute('/issue-diagnosis')}
-                  onClick={() => navigateSmooth('/issue-diagnosis')}
-                  className="header-action-button"
-                  aria-label="进入 AI 问题定位"
-                >
-                  <span className="diagnosis-label">快速诊断</span>
-                </Button>
-              </Tooltip>
-            )}
+                <span className="feedback-trigger-label">意见反馈</span>
+              </Button>
+            </Tooltip>
             <AppearanceSettings settings={settings} onChange={onChange} />
             <Dropdown menu={userDropdownMenu} placement="bottomRight" arrow trigger={['click']} autoFocus>
               <Button type="text" className="user-menu-trigger" aria-label="打开用户菜单" aria-haspopup="menu">
@@ -768,6 +769,20 @@ function Workspace({
           onClose={handleCloseChangePassword}
           onSuccess={handleChangePasswordSuccess}
         />
+      )}
+
+      {feedbackModalOpen && (
+        <Suspense fallback={null}>
+          <FeedbackModal
+            open
+            onClose={handleCloseFeedback}
+            currentPath={location.pathname}
+            currentSearch={location.search}
+            currentPageTitle={page.titles.join(' / ')}
+            canManageFeedback={can('feedback.read')}
+            onOpenAdminPage={() => navigateSmooth('/admin/feedback')}
+          />
+        </Suspense>
       )}
     </ProLayout>
   )

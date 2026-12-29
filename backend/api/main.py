@@ -41,6 +41,7 @@ from api.v1 import (
     daily_pipeline,
     daily_report,
     daily_summary,
+    feedback,
     github_operations,
     iam,
     image_build,
@@ -589,6 +590,7 @@ def create_app() -> FastAPI:
     app.include_router(release_management.router, prefix="/api/v1", tags=["发布件管理"])
     app.include_router(upstream_test.router, prefix="/api/v1/upstream-test", tags=["上游测试"])
     app.include_router(notifications.router, prefix="/api/v1/notifications", tags=["通知中心"])
+    app.include_router(feedback.router, prefix="/api/v1/feedback", tags=["意见反馈"])
 
     @app.get("/health")
     async def health_check():

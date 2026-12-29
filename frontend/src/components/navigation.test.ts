@@ -113,6 +113,7 @@ describe('workspace navigation', () => {
     ['/admin/notifications', '/admin/notifications', 'management', [], '通知服务', false],
     ['/admin/daily-report', '/admin/daily-report', 'management', [], '运行日报推送', false],
     ['/admin/github-operations', '/admin/github-operations', 'management', [], 'GitHub 操作记录', false],
+    ['/admin/feedback', '/admin/feedback', 'management', [], '意见反馈', false],
     ['/daily-pipeline/processing-progress', '/daily-pipeline/issue-tracking', 'delivery', ['/daily-pipeline'], '处理进展', true],
     ['/workflow-actions/commands/new', '/workflow-actions/commands', 'delivery', ['/workflow-actions'], '命令触发', false],
   ] as const)(
@@ -137,6 +138,7 @@ describe('workspace navigation', () => {
       '/admin/notifications',
       '/admin/daily-report',
       '/admin/github-operations',
+      '/admin/feedback',
     ])
     expect(superItems.map(item => [item.key, getFirstLeafPath(item)])).toEqual([
       ['/', '/'],
@@ -154,6 +156,7 @@ describe('workspace navigation', () => {
       '/admin/notifications',
       '/admin/daily-report',
       '/admin/github-operations',
+      '/admin/feedback',
     ])
     const adminIam = adminManagementMenu.find(item => item.key === 'admin-iam')
     expect(adminIam?.children?.map(item => item.key)).toEqual([
