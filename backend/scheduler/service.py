@@ -1951,6 +1951,9 @@ class DataSyncScheduler:
                         )
                         return
 
+                from infrastructure.core.github_config import load_github_runtime_config
+
+                await load_github_runtime_config()
                 resp = await service.trigger_sync(
                     db=db,
                     since_date=None,
@@ -1998,6 +2001,9 @@ class DataSyncScheduler:
                         )
                         return
 
+                from infrastructure.core.github_config import load_github_runtime_config
+
+                await load_github_runtime_config()
                 resp = await service.trigger_sync(
                     db=db,
                     since_date=None,

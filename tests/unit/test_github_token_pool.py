@@ -6,14 +6,39 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 from infrastructure.clients.github_client import GitHubClient
-from infrastructure.core.github_credentials import global_github_credentials
+from infrastructure.core.github_config import _mask_token, _new_pool_entry
+from infrastructure.core.github_credentials import (
+    global_github_configured,
+    global_github_credentials,
+    set_global_github_token_pool,
+)
 
 
-def test_credential_pool_is_loaded_and_deduplicated(monkeypatch):
-    monkeypatch.setenv("GITHUB_TOKEN_POOL", "token-a, token-b, token-a")
-    credentials = global_github_credentials()
-    assert len(credentials) == 2
-    assert all(bool(item) for item in credentials)
+def test_runtime_token_pool_is_injected_from_system_config():
+    set_global_github_token_pool(["token-a", "token-b"])
+    try:
+        credentials = global_github_credentials()
+        assert len(credentials) == 2
+        assert all(bool(item) for item in credentials)
+    finally:
+        set_global_github_token_pool([], initialized=False)
+
+
+def test_token_entry_does_not_store_plaintext_and_mask_hides_secret():
+    token = "token-example-123456"
+    entry = _new_pool_entry(token, "manual")
+    assert token not in str(entry)
+    assert entry["token_encrypted"] != token
+    assert _mask_token(token) == "toke…3456"
+
+
+def test_initialized_empty_pool_does_not_fall_back_to_single_token():
+    set_global_github_token_pool([], initialized=True)
+    try:
+        assert global_github_credentials() == []
+        assert global_github_configured() is False
+    finally:
+        set_global_github_token_pool([], initialized=False)
 
 
 def test_pool_rotates_away_from_exhausted_token():

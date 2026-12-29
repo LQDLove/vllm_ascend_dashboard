@@ -52,6 +52,8 @@ import {
   useUpdateAppConfig,
   useUpdateGitHubConfig,
   useUpdateGitHubOAuthConfig,
+  useAddGitHubToken,
+  useDeleteGitHubToken,
 } from '../hooks/useSystemConfig'
 import {
   useDailySummaryConfig,
@@ -1080,6 +1082,8 @@ function SystemConfig() {
 
   const updateAppMutation = useUpdateAppConfig()
   const updateGitHubMutation = useUpdateGitHubConfig()
+  const addGitHubTokenMutation = useAddGitHubToken()
+  const deleteGitHubTokenMutation = useDeleteGitHubToken()
   const updateGitHubOAuthMutation = useUpdateGitHubOAuthConfig()
 
   const [isAppConfigModalOpen, setIsAppConfigModalOpen] = useState(false)
@@ -1419,20 +1423,33 @@ function SystemConfig() {
     })
   }
 
-  // 更新 GitHub 配置
-  const handleUpdateGitHubConfig = (values: Record<string, string | null | undefined>) => {
-    const updateData: Record<string, string | boolean> = {}
-    if (values.github_token !== undefined && values.github_token !== null && values.github_token.trim()) {
-      updateData.github_token = values.github_token.trim()
+  // 新增 GitHub Token 到池中，Token 内容不可编辑
+  const handleAddGitHubToken = (values: Record<string, string | null | undefined>) => {
+    const token = values.github_token?.trim()
+    if (!token) {
+      message.warning('请输入 GitHub Token')
+      return
     }
-    updateGitHubMutation.mutate(updateData, {
-      onSuccess: (data: { message: string }) => {
-        message.success(data.message)
-        setIsGitHubConfigModalOpen(false)
+    addGitHubTokenMutation.mutate(token, {
+      onSuccess: (data: { message?: string }) => {
+        message.success(data.message || 'GitHub Token 已加入 Token 池')
+        gitHubConfigForm.resetFields()
         queryClient.invalidateQueries({ queryKey: ['system-config'] })
       },
       onError: (error) => {
-        message.error(responseErrorText(error) || '更新失败')
+        message.error(responseErrorText(error) || '添加 Token 失败')
+      },
+    })
+  }
+
+  const handleDeleteGitHubToken = (tokenId: string) => {
+    deleteGitHubTokenMutation.mutate(tokenId, {
+      onSuccess: (data: { message?: string }) => {
+        message.success(data.message || 'GitHub Token 已删除')
+        queryClient.invalidateQueries({ queryKey: ['system-config'] })
+      },
+      onError: (error) => {
+        message.error(responseErrorText(error) || '删除 Token 失败')
       },
     })
   }
@@ -2861,17 +2878,50 @@ function SystemConfig() {
           <Form
             form={gitHubConfigForm}
             layout="vertical"
-            onFinish={handleUpdateGitHubConfig}
+            onFinish={handleAddGitHubToken}
           >
             <Alert
               type={config?.github_config?.token_configured ? 'success' : 'warning'}
               showIcon
-              message={config?.github_config?.token_configured ? '当前已配置 GitHub Token' : '当前未配置 GitHub Token（使用 .env 启动值）'}
+              message={config?.github_config?.token_configured
+                ? `当前 Token 池已配置 ${config?.github_config?.token_pool?.length ?? 0} 个 Token`
+                : '当前未配置 GitHub Token'}
+              description="Token 加密存储，页面只展示脱敏片段；已有 Token 无法编辑，只能删除后重新添加。"
               style={{ marginBottom: 16 }}
             />
+            <Form.Item label="Token 池">
+              <Space direction="vertical" style={{ width: '100%' }}>
+                {(config?.github_config?.token_pool ?? []).length === 0 ? (
+                  <Text type="secondary">暂无 Token</Text>
+                ) : (
+                  (config?.github_config?.token_pool ?? []).map(item => (
+                    <div key={item.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', border: '1px solid #f0f0f0', borderRadius: 6, padding: '8px 10px' }}>
+                      <Space direction="vertical" size={0}>
+                        <Text strong>{item.masked}</Text>
+                        <Text type="secondary" style={{ fontSize: 12 }}>
+                          {item.source === 'existing' ? '系统已有配置' : '手动添加'}
+                          {item.created_at ? ` · ${formatTimezone(item.created_at, 'YYYY-MM-DD HH:mm')}` : ''}
+                        </Text>
+                      </Space>
+                      <Popconfirm
+                        title="删除 Token"
+                        description="删除后不可恢复，确认删除？"
+                        onConfirm={() => handleDeleteGitHubToken(item.id)}
+                        okText="删除"
+                        cancelText="取消"
+                      >
+                        <Button danger size="small" loading={deleteGitHubTokenMutation.isPending}>
+                          删除
+                        </Button>
+                      </Popconfirm>
+                    </div>
+                  ))
+                )}
+              </Space>
+            </Form.Item>
             <Form.Item
               name="github_token"
-              label="GitHub Token"
+              label="新增 GitHub Token"
               rules={[
                 { required: false },
                 {
@@ -2883,39 +2933,22 @@ function SystemConfig() {
                   },
                 },
               ]}
-              extra="输入新 Token 进行替换，留空则不修改。格式：ghp_xxxxxxxxxxxx"
+              extra="新增 Token 只加入池中，不会覆盖已有 Token；重复 Token 会被拒绝。"
             >
-              <Input.Password placeholder={config?.github_config?.token_configured ? '请输入新的 GitHub Token（留空保持不变）' : '请输入 GitHub Token'} />
+              <Input.Password placeholder="请输入要加入 Token 池的 GitHub Token" />
             </Form.Item>
 
             <Form.Item className="sysconf-modal-footer">
-              <Space style={{ width: '100%', justifyContent: 'space-between' }}>
-                <Space>
-                  {config?.github_config?.token_configured && (
-                    <Popconfirm
-                      title="清除 Token"
-                      description="清除后回退到 .env 启动值，确认清除？"
-                      onConfirm={handleClearGitHubToken}
-                      okText="确认清除"
-                      cancelText="取消"
-                    >
-                      <Button danger size="small">
-                        清除 Token
-                      </Button>
-                    </Popconfirm>
-                  )}
-                </Space>
-                <Space>
-                  <Button onClick={() => {
-                    setIsGitHubConfigModalOpen(false)
-                    gitHubConfigForm.resetFields()
-                  }}>
-                    取消
-                  </Button>
-                  <Button type="primary" htmlType="submit" loading={updateGitHubMutation.isPending}>
-                    保存
-                  </Button>
-                </Space>
+              <Space style={{ width: '100%', justifyContent: 'flex-end' }}>
+                <Button onClick={() => {
+                  setIsGitHubConfigModalOpen(false)
+                  gitHubConfigForm.resetFields()
+                }}>
+                  关闭
+                </Button>
+                <Button type="primary" htmlType="submit" loading={addGitHubTokenMutation.isPending}>
+                  添加 Token
+                </Button>
               </Space>
             </Form.Item>
           </Form>

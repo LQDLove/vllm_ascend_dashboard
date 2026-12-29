@@ -11,6 +11,7 @@ export interface SystemConfig {
     repo: string
     token_configured: boolean
     token_preview?: string | null
+    token_pool?: GitHubTokenItem[]
   }
   github_oauth_config?: GitHubOAuthConfig
   sync_config: {
@@ -34,6 +35,13 @@ export interface SystemConfig {
     type: string
     configured: boolean
   }
+}
+
+export interface GitHubTokenItem {
+  id: string
+  masked: string
+  source: string
+  created_at?: string | null
 }
 
 export interface SystemStatus {

@@ -8,14 +8,22 @@ from infrastructure.core.github_audit import CredentialSource
 from infrastructure.core.security import decrypt_api_key
 
 GITHUB_TOKEN_KEY = "GITHUB_TOKEN"
-GITHUB_TOKEN_POOL_KEY = "GITHUB_TOKEN_POOL"
 
 _CREDENTIAL_ENV_NAMES = {
     "GH_TOKEN", "GH_ENTERPRISE_TOKEN", GITHUB_TOKEN_KEY, "GITHUB_ENTERPRISE_TOKEN",
-    GITHUB_TOKEN_POOL_KEY,
     "GITHUB_PERSONAL_ACCESS_TOKEN", "GITHUB_ACCESS_TOKEN", "GITHUB_API_TOKEN",
     "GITHUB_ACTIONS_REPORT_TOKEN",
 }
+
+_runtime_token_pool: tuple[str, ...] = ()
+_runtime_pool_initialized = False
+
+
+def set_global_github_token_pool(tokens: list[str], *, initialized: bool = True) -> None:
+    """由系统配置加载器注入运行时 Token 池，不读取任何文件或环境变量池。"""
+    global _runtime_token_pool, _runtime_pool_initialized
+    _runtime_token_pool = tuple(token for token in tokens if token)
+    _runtime_pool_initialized = initialized
 
 
 def environment_without_github_credentials() -> dict[str, str]:
@@ -58,23 +66,13 @@ def global_github_credentials(
 ) -> list[GitHubCredential]:
     """返回可用 GitHub 凭据列表。
 
-    优先使用 ``GITHUB_TOKEN_POOL``（逗号分隔的多个 Token），为空时回退到
-    单 Token。Token 只在运行时从环境或私有配置读取，不写入仓库。
+    Token 池由系统配置加密存储后注入运行时；未初始化时回退到单 Token
+    启动配置。
     """
     if candidate is not None:
         return [global_github_credential(candidate)]
-    raw = os.getenv(GITHUB_TOKEN_POOL_KEY, "") if prefer_environment else ""
-    if not raw:
-        raw = os.getenv(GITHUB_TOKEN_POOL_KEY, "") or getattr(settings, "GITHUB_TOKEN_POOL", "")
-    tokens: list[str] = []
-    seen: set[str] = set()
-    for item in raw.replace("\n", ",").split(","):
-        value = item.strip()
-        if value and value not in seen:
-            seen.add(value)
-            tokens.append(value)
-    if tokens:
-        return [GitHubCredential("global", value) for value in tokens]
+    if _runtime_pool_initialized:
+        return [GitHubCredential("global", value) for value in _runtime_token_pool]
     return [global_github_credential(None, prefer_environment=prefer_environment)]
 
 

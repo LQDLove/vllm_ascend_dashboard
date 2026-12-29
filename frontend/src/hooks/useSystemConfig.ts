@@ -58,6 +58,26 @@ export const useUpdateGitHubConfig = () => {
   })
 }
 
+export const useAddGitHubToken = () => {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (token: string) => systemConfigApi.addGitHubToken(token),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['system-config'] })
+    },
+  })
+}
+
+export const useDeleteGitHubToken = () => {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (tokenId: string) => systemConfigApi.deleteGitHubToken(tokenId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['system-config'] })
+    },
+  })
+}
+
 /**
  * 更新 GitHub OAuth 登录配置
  */

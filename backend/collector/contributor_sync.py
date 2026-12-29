@@ -1966,6 +1966,10 @@ async def sync_full_task_func(params: dict, tracker) -> dict:
     full_resync = params.get("sync_type") == "full"
     use_repo_cursors = bool(params.get("use_repo_cursors"))
 
+    from infrastructure.core.github_config import load_github_runtime_config
+
+    await load_github_runtime_config()
+
     since_dt = datetime.fromisoformat(since_s) if since_s else None
     until_dt = datetime.fromisoformat(until_s) if until_s else None
 
@@ -2481,6 +2485,10 @@ async def backfill_daily_task_func(params: dict, tracker) -> None:
 
     since_dt = _dt.fromisoformat(since_s) if since_s else None
     until_dt = _dt.fromisoformat(until_s) if until_s else None
+
+    from infrastructure.core.github_config import load_github_runtime_config
+
+    await load_github_runtime_config()
 
     async def _progress(pct: int, msg: str):
         # 更新 background_task_records（tracker）+ contributor_sync_records（业务）

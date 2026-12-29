@@ -42,6 +42,10 @@ class GitHubConfigUpdateRequest(BaseModel):
     clear_token: bool = False
 
 
+class GitHubTokenAddRequest(BaseModel):
+    token: str
+
+
 @router.get("")
 async def get_system_config(
     current_user: Annotated[User, Depends(get_current_active_super_admin_user)]
@@ -56,7 +60,7 @@ async def get_system_config(
     from sqlalchemy import select
 
     from infrastructure.core.app_runtime_config import load_app_runtime_config
-    from infrastructure.core.github_config import load_github_runtime_config
+    from infrastructure.core.github_config import list_github_tokens, load_github_runtime_config
     from infrastructure.tasks.scheduler_config import load_scheduler_runtime_config
 
     await load_app_runtime_config()
@@ -73,6 +77,7 @@ async def get_system_config(
         "redirect_uri": "",
         "allowed_orgs": [],
     }
+    github_tokens: list[dict[str, object]] = []
     try:
         async with SessionLocal() as db:
             stmt = select(ProjectDashboardConfig).where(
@@ -83,6 +88,7 @@ async def get_system_config(
             if config and 'timezone' in config.config_value:
                 timezone_str = config.config_value['timezone']
             github_oauth_view = await get_github_oauth_admin_view(db)
+            github_tokens = await list_github_tokens(db)
     except Exception as e:
         logger.warning(f"Failed to load timezone from database, using default: {timezone_str}. Error: {e}")
 
@@ -98,6 +104,7 @@ async def get_system_config(
             "owner": settings.GITHUB_OWNER,
             "repo": settings.GITHUB_REPO,
             "token_configured": global_github_configured(),
+            "token_pool": github_tokens,
         },
         "github_oauth_config": github_oauth_view,
         "sync_config": {
@@ -271,13 +278,100 @@ async def update_github_config(
         finally:
             await github_client.close()
 
-        await persist_github_runtime_config(token=token)
-        updates.append("GitHub Token 已更新" + ("（未验证）" if not verified else ""))
+        try:
+            await persist_github_runtime_config(token=token)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        updates.append("GitHub Token 已加入 Token 池" + ("（未验证）" if not verified else ""))
 
     return {
         "success": True,
         "message": "配置已更新：" + ", ".join(updates) if updates else "无更新",
         "updates": updates,
+    }
+
+
+@router.get("/github/tokens")
+async def get_github_token_pool(
+    current_user: Annotated[User, Depends(get_current_active_super_admin_user)] = None,
+):
+    """获取 GitHub Token 池脱敏列表。"""
+    from infrastructure.core.github_config import list_github_tokens
+
+    tokens = await list_github_tokens()
+    return {
+        "tokens": tokens,
+        "token_configured": global_github_configured(),
+    }
+
+
+@router.post("/github/tokens")
+async def add_github_token_endpoint(
+    request: GitHubTokenAddRequest,
+    current_user: Annotated[User, Depends(get_current_active_super_admin_user)] = None,
+):
+    """向 Token 池新增一个 Token；重复 Token 会直接拒绝。"""
+    token = (request.token or "").strip()
+    if not token:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="请输入 GitHub Token")
+    if not (token.startswith("ghp_") or token.startswith("github_pat_")) and len(token) < 10:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="GitHub Token 格式不正确，应以 ghp_ 或 github_pat_ 开头",
+        )
+
+    from infrastructure.clients.github_client import (
+        GitHubAPIError,
+        GitHubAuthenticationError,
+        GitHubClient,
+    )
+    from infrastructure.core.github_config import add_github_token
+
+    github_client = GitHubClient(token)
+    try:
+        await github_client.get_rate_limit_status()
+    except GitHubAuthenticationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="GitHub Token 已被拒绝或已失效，请更换有效 Token",
+        ) from exc
+    except GitHubAPIError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"GitHub Token 验证失败：{exc}",
+        ) from exc
+    finally:
+        await github_client.close()
+
+    try:
+        tokens = await add_github_token(token, source="manual")
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return {
+        "success": True,
+        "message": "GitHub Token 已加入 Token 池",
+        "tokens": tokens,
+        "token_configured": global_github_configured(),
+    }
+
+
+@router.delete("/github/tokens/{token_id}")
+async def delete_github_token_endpoint(
+    token_id: str,
+    current_user: Annotated[User, Depends(get_current_active_super_admin_user)] = None,
+):
+    """删除 Token 池中的一个 Token，不支持编辑 Token 内容。"""
+    from infrastructure.core.github_config import delete_github_token, list_github_tokens
+
+    deleted = await delete_github_token(token_id)
+    if not deleted:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Token 记录不存在或已删除")
+    tokens = await list_github_tokens()
+    return {
+        "success": True,
+        "message": "GitHub Token 已删除",
+        "tokens": tokens,
+        "token_configured": global_github_configured(),
     }
 
 
