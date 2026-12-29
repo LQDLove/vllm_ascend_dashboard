@@ -441,3 +441,154 @@ async def test_github_manual_bind_and_allowed_orgs(oauth_env):
             )
         ).scalar_one()
         assert binding.provider_login == "alice-gh-renamed"
+
+
+def test_client_ip_peels_trusted_proxy_hops_and_prevents_spoofing(monkeypatch):
+    from types import SimpleNamespace
+
+    from infrastructure.core.config import settings
+
+    def _req(xff: str | None, host: str = "172.18.0.5"):
+        headers = {"X-Forwarded-For": xff} if xff is not None else {}
+        return SimpleNamespace(headers=headers, client=SimpleNamespace(host=host))
+
+    monkeypatch.setattr(settings, "AUTH_TRUSTED_PROXY_IPS", "")
+    monkeypatch.setattr(settings, "AUTH_TRUSTED_PROXY_HOPS", 1)
+
+    # Production 2-hop chain: <client>, <outer-gateway> -> real client IP
+    assert auth_api._client_ip(_req("203.0.113.10, 198.51.100.1")) == "203.0.113.10"
+    # Spoofed leading entry behind gateway: <spoofed>, <real-client>, <outer-gateway> -> real client IP
+    assert auth_api._client_ip(_req("192.0.2.99, 203.0.113.10, 198.51.100.1")) == "203.0.113.10"
+    # Single-proxy deployment: <real-client> -> real client IP
+    assert auth_api._client_ip(_req("203.0.113.10")) == "203.0.113.10"
+    # Direct request without X-Forwarded-For -> peer address
+    assert auth_api._client_ip(_req(None, "203.0.113.22")) == "203.0.113.22"
+
+    # Explicit trusted proxy IP/CIDR allowlist strips matching trailing hops
+    monkeypatch.setattr(settings, "AUTH_TRUSTED_PROXY_IPS", "198.51.100.1, 10.0.0.0/8")
+    assert auth_api._client_ip(_req("192.0.2.99, 203.0.113.10, 198.51.100.1")) == "203.0.113.10"
+    assert auth_api._client_ip(_req("203.0.113.10, 10.1.2.3, 198.51.100.1")) == "203.0.113.10"
+
+
+@pytest.mark.asyncio
+async def test_github_oauth_rate_limit_isolates_distinct_clients_behind_shared_gateway(oauth_env):
+    from infrastructure.core.config import settings
+
+    client: AsyncClient = oauth_env["client"]
+    monkeypatch = oauth_env["monkeypatch"]
+    admin_headers = {"Authorization": f"Bearer {oauth_env['admin_token']}"}
+
+    await client.put(
+        "/api/v1/system/config/github-oauth",
+        headers=admin_headers,
+        json={
+            "enabled": True,
+            "client_id": "Ov23liTestRateLimit",
+            "client_secret": "rate-limit-secret-123",
+            "redirect_uri": "http://127.0.0.1:3100/auth/github/callback",
+        },
+    )
+
+    monkeypatch.setattr(settings, "AUTH_TRUSTED_PROXY_IPS", "")
+    monkeypatch.setattr(settings, "AUTH_TRUSTED_PROXY_HOPS", 1)
+    monkeypatch.setattr(settings, "AUTH_RATE_LIMIT_OAUTH_MAX", 2)
+    _rate_store.clear()
+
+    # 5 distinct clients arriving via the same outer gateway IP must each get their own bucket
+    for idx in range(1, 6):
+        resp = await client.post(
+            "/api/v1/auth/github/authorize",
+            headers={"X-Forwarded-For": f"203.0.113.{idx}, 198.51.100.1"},
+            json={"redirect_uri": "http://127.0.0.1:3100/auth/github/callback"},
+        )
+        assert resp.status_code == 200
+
+    # Same single client exceeding AUTH_RATE_LIMIT_OAUTH_MAX=2 IS rate-limited (429)
+    ok2 = await client.post(
+        "/api/v1/auth/github/authorize",
+        headers={"X-Forwarded-For": "203.0.113.1, 198.51.100.1"},
+        json={"redirect_uri": "http://127.0.0.1:3100/auth/github/callback"},
+    )
+    assert ok2.status_code == 200
+    limited = await client.post(
+        "/api/v1/auth/github/authorize",
+        headers={"X-Forwarded-For": "203.0.113.1, 198.51.100.1"},
+        json={"redirect_uri": "http://127.0.0.1:3100/auth/github/callback"},
+    )
+    assert limited.status_code == 429
+
+
+@pytest.mark.asyncio
+async def test_github_oauth_retries_transient_connect_errors(monkeypatch):
+    import httpx
+
+    from services import github_oauth
+
+    monkeypatch.setattr(github_oauth, "_OAUTH_CONNECT_RETRY_DELAYS", (0.0, 0.0))
+
+    token_calls = 0
+
+    class _FakeTokenClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def post(self, url, **kwargs):
+            nonlocal token_calls
+            token_calls += 1
+            if token_calls == 1:
+                raise httpx.ConnectError("transient connect failure")
+            return httpx.Response(200, json={"access_token": "oauth_retry_token_placeholder"})
+
+    monkeypatch.setattr(github_oauth.httpx, "AsyncClient", _FakeTokenClient)
+    cfg = github_oauth.GitHubOAuthConfig(
+        enabled=True,
+        client_id="cid",
+        client_secret="csec",
+    )
+    token = await github_oauth.exchange_code_for_access_token(
+        cfg,
+        code="abc",
+        redirect_uri="https://example.invalid/auth/github/callback",
+        code_verifier="ver",
+    )
+    assert token == "oauth_retry_token_placeholder"
+    assert token_calls == 2
+
+    user_calls = 0
+    email_calls = 0
+
+    class _FakeApiClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def get(self, path, **kwargs):
+            nonlocal user_calls, email_calls
+            if path == "/user":
+                user_calls += 1
+                if user_calls == 1:
+                    raise httpx.ConnectTimeout("transient timeout")
+                return httpx.Response(200, json={"id": 999001, "login": "retry-user"})
+            if path == "/user/emails":
+                email_calls += 1
+                raise httpx.ConnectError("emails endpoint flaky")
+            raise AssertionError(f"unexpected path {path}")
+
+    monkeypatch.setattr(github_oauth, "GitHubAsyncClient", _FakeApiClient)
+    identity = await github_oauth.fetch_github_identity("oauth_retry_token_placeholder", fetch_orgs=False)
+    assert identity.provider_user_id == "999001"
+    assert identity.login == "retry-user"
+    assert identity.email is None
+    assert user_calls == 2
+    assert email_calls == 3

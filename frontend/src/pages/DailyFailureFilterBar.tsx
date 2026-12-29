@@ -8,7 +8,7 @@ import {
   type ProFormInstance,
 } from '@ant-design/pro-components'
 import type { Dayjs } from 'dayjs'
-import CIDateRefreshBar from '../components/CIDateRefreshBar'
+import CIDateRefreshBar, { type CIDatePreset } from '../components/CIDateRefreshBar'
 import {
   ALL_TABLE_COLUMN_KEYS,
   TABLE_COLUMN_OPTIONS,
@@ -24,6 +24,8 @@ export interface DailyFailureFilterOptions {
 
 export function DailyFailureFilterBar({
   dateRange,
+  activeDatePreset,
+  handlePresetSelect,
   handleDateChange,
   handleToday,
   visibleColumnKeys,
@@ -37,6 +39,8 @@ export function DailyFailureFilterBar({
   applyFilters,
 }: {
   dateRange: [Dayjs | null, Dayjs | null] | null
+  activeDatePreset: CIDatePreset | 'custom'
+  handlePresetSelect: (preset: CIDatePreset) => void
   handleDateChange: (nextStart: Dayjs | null, nextEnd: Dayjs | null) => void
   handleToday: () => void
   visibleColumnKeys: string[]
@@ -128,9 +132,11 @@ export function DailyFailureFilterBar({
       <CIDateRefreshBar
         startDate={dateRange?.[0] ?? null}
         endDate={dateRange?.[1] ?? null}
+        activePreset={activeDatePreset}
+        onPresetSelect={handlePresetSelect}
         onRangeChange={handleDateChange}
         onToday={handleToday}
-        onAll={() => handleDateChange(null, null)}
+        onAll={() => handlePresetSelect('all')}
         showRefreshButton={false}
         showAutoRefresh={false}
         allowClear

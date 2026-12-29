@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import logging
@@ -50,6 +51,14 @@ GITHUB_OAUTH_STATE_TOKEN_TYPE = "github_oauth_state"
 OAUTH_STATE_EXPIRE_MINUTES = 10
 OAUTH_ONLY_PASSWORD_PREFIX = "!oauth!"
 GITHUB_CALLBACK_PATH = "/auth/github/callback"
+_OAUTH_CONNECT_RETRY_DELAYS = (0.35, 0.8)
+_OAUTH_TRANSIENT_CONNECT_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout)
+_OAUTH_TRANSIENT_READ_ERRORS = (
+    httpx.ConnectError,
+    httpx.ConnectTimeout,
+    httpx.ReadTimeout,
+    httpx.RemoteProtocolError,
+)
 
 _USERNAME_SAFE_RE = re.compile(r"[^a-zA-Z0-9_-]+")
 
@@ -444,19 +453,42 @@ async def exchange_code_for_access_token(
     if code_verifier:
         form_data["code_verifier"] = code_verifier
 
-    try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=8.0), verify=True) as client:
-            response = await client.post(
-                GITHUB_TOKEN_URL,
-                data=form_data,
-                headers={"Accept": "application/json"},
-            )
-    except httpx.RequestError as exc:
-        logger.warning("GitHub OAuth token exchange network error: %s", type(exc).__name__)
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="连接 GitHub 授权服务失败，请稍后重试",
-        ) from None
+    response: httpx.Response | None = None
+    total_attempts = len(_OAUTH_CONNECT_RETRY_DELAYS) + 1
+    for attempt in range(total_attempts):
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=8.0), verify=True) as client:
+                response = await client.post(
+                    GITHUB_TOKEN_URL,
+                    data=form_data,
+                    headers={"Accept": "application/json"},
+                )
+            break
+        except _OAUTH_TRANSIENT_CONNECT_ERRORS as exc:
+            if attempt < len(_OAUTH_CONNECT_RETRY_DELAYS):
+                delay = _OAUTH_CONNECT_RETRY_DELAYS[attempt]
+                logger.warning(
+                    "GitHub OAuth token exchange %s (attempt %d/%d); retrying in %.2fs",
+                    type(exc).__name__,
+                    attempt + 1,
+                    total_attempts,
+                    delay,
+                )
+                await asyncio.sleep(delay)
+                continue
+            logger.warning("GitHub OAuth token exchange network error: %s", type(exc).__name__)
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="连接 GitHub 授权服务失败，请稍后重试",
+            ) from None
+        except httpx.RequestError as exc:
+            logger.warning("GitHub OAuth token exchange network error: %s", type(exc).__name__)
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="连接 GitHub 授权服务失败，请稍后重试",
+            ) from None
+
+    assert response is not None
 
     if response.status_code != 200:
         logger.warning("GitHub OAuth token exchange returned HTTP %s", response.status_code)
@@ -483,6 +515,33 @@ async def exchange_code_for_access_token(
     return access_token
 
 
+async def _github_oauth_get_with_retry(
+    client: GitHubAsyncClient,
+    path: str,
+    *,
+    params: dict[str, object] | None = None,
+) -> httpx.Response:
+    total_attempts = len(_OAUTH_CONNECT_RETRY_DELAYS) + 1
+    for attempt in range(total_attempts):
+        try:
+            return await client.get(path, params=params)
+        except _OAUTH_TRANSIENT_READ_ERRORS as exc:
+            if attempt < len(_OAUTH_CONNECT_RETRY_DELAYS):
+                delay = _OAUTH_CONNECT_RETRY_DELAYS[attempt]
+                logger.warning(
+                    "GitHub OAuth GET %s %s (attempt %d/%d); retrying in %.2fs",
+                    path,
+                    type(exc).__name__,
+                    attempt + 1,
+                    total_attempts,
+                    delay,
+                )
+                await asyncio.sleep(delay)
+                continue
+            raise
+    raise AssertionError("unreachable")
+
+
 async def fetch_github_identity(
     access_token: str,
     *,
@@ -503,7 +562,7 @@ async def fetch_github_identity(
             headers=headers,
             timeout=httpx.Timeout(15.0, connect=8.0),
         ) as client:
-            user_resp = await client.get("/user")
+            user_resp = await _github_oauth_get_with_retry(client, "/user")
             if user_resp.status_code != 200:
                 raise HTTPException(
                     status_code=status.HTTP_502_BAD_GATEWAY,
@@ -519,8 +578,12 @@ async def fetch_github_identity(
                 )
 
             verified_email: str | None = None
-            emails_resp = await client.get("/user/emails")
-            if emails_resp.status_code == 200 and isinstance(emails_resp.json(), list):
+            try:
+                emails_resp = await _github_oauth_get_with_retry(client, "/user/emails")
+            except httpx.RequestError as exc:
+                logger.warning("GitHub OAuth /user/emails network error (non-fatal): %s", type(exc).__name__)
+                emails_resp = None
+            if emails_resp is not None and emails_resp.status_code == 200 and isinstance(emails_resp.json(), list):
                 emails = emails_resp.json()
                 primary_verified = next(
                     (
@@ -542,7 +605,11 @@ async def fetch_github_identity(
 
             orgs: list[str] = []
             if fetch_orgs:
-                orgs_resp = await client.get("/user/orgs", params={"per_page": 100})
+                orgs_resp = await _github_oauth_get_with_retry(
+                    client,
+                    "/user/orgs",
+                    params={"per_page": 100},
+                )
                 if orgs_resp.status_code == 200 and isinstance(orgs_resp.json(), list):
                     orgs = [
                         str(item.get("login")).strip()
