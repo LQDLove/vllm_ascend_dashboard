@@ -24,7 +24,6 @@ import {
   RobotOutlined,
   CopyOutlined,
   DownloadOutlined,
-  SearchOutlined,
   UploadOutlined,
   FileTextOutlined,
   HeartOutlined,
@@ -45,7 +44,7 @@ import {
   type DiagnosisStats,
 } from '../services/issueDiagnosis'
 
-const { Title, Text } = Typography
+const { Text } = Typography
 
 const TYPE_TAG_MAP: Record<string, { color: string; label: string }> = {
   pr_pipeline: { color: 'purple', label: 'PR流水线' },
@@ -270,16 +269,6 @@ function IssueDiagnosis() {
 
   return (
     <div className="stripe-ci-page diagnosis-page ws-container-scope ws-stack">
-      <div className="stripe-page-header">
-        <Title level={3} className="stripe-page-title">
-          <SearchOutlined className="stripe-page-icon" />
-          问题自动定位
-        </Title>
-        <Text className="stripe-page-description">
-          输入 PR 编号或选择 Nightly Job，AI 智能分析问题根因并给出改进建议
-        </Text>
-      </div>
-
       <Tabs
         className="workspace-tabs diagnosis-tabs"
         activeKey={activeTab}

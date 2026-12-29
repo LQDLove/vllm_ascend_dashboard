@@ -20,7 +20,7 @@ import {
 } from '../services/alertRules'
 import { getEnabledResourceClusters, getClusterSummary, ResourceNodeInfo } from '../services/resourceDashboard'
 
-const { Text, Title } = Typography
+const { Text } = Typography
 
 type RuleStatusFilter = 'all' | 'enabled' | 'disabled'
 
@@ -225,11 +225,6 @@ function AlertRulesManagement() {
 
   return (
     <div className="stripe-page-container ws-container-scope ws-stack">
-      <div>
-        <Title level={4} style={{ margin: '0 0 4px' }}>告警规则</Title>
-        <Text type="secondary">条件组: 组间 AND，组内 AND/OR，支持 NOT 排除</Text>
-      </div>
-
       {/* Client-derived 4-col KPI summary band */}
       <section className="ws-kpi-band ws-kpi-band--cols-4" aria-label="告警规则概览">
         <button

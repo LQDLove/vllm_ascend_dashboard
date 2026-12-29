@@ -69,11 +69,8 @@ function DailyPipelineOverview() {
 
   return (
     <div className="daily-overview ws-container-scope ws-stack">
-      <header className="daily-overview-header ws-command-bar">
+      <div className="daily-overview-header ws-command-bar" role="toolbar" aria-label="流水线概览筛选与刷新">
         <div className="ws-command-bar__start">
-          <h1>流水线概览</h1>
-        </div>
-        <div className="ws-command-bar__end">
           <Radio.Group
             aria-label="统计范围"
             size="middle"
@@ -82,7 +79,8 @@ function DailyPipelineOverview() {
             options={[{ label: '近 7 天', value: 7 }, { label: '近 14 天', value: 14 }]}
             optionType="button"
           />
-          <span className="ws-command-bar__divider" aria-hidden="true" />
+        </div>
+        <div className="ws-command-bar__end">
           <Button
             icon={<ReloadOutlined />}
             loading={isFetching && !isLoading}
@@ -91,7 +89,7 @@ function DailyPipelineOverview() {
             刷新
           </Button>
         </div>
-      </header>
+      </div>
 
       {isError && <Alert type="error" showIcon message="概览数据加载失败" />}
 

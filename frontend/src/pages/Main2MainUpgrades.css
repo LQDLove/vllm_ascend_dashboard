@@ -8,9 +8,8 @@
   gap: 8px 12px;
 }
 
-.m2m-header,
+.m2m-header { justify-content: flex-end; }
 .m2m-summary-line { justify-content: space-between; }
-.m2m-header .stripe-page-title { margin: 0; }
 
 .m2m-summaries {
   display: grid;

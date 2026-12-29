@@ -56,24 +56,17 @@ export default function RunnerMonitoring() {
 
   return (
     <div className="ws-container-scope ws-stack">
-      <header className="ws-page-header">
-        <div>
-          <h1 className="ws-page-title">Runner 管理</h1>
-          <div className="ws-page-meta">
-            追踪 ARC Runner 实例、调度节点、资源池、排队任务与采集健康状态
-          </div>
-        </div>
-        <Space wrap size={8}>
-          <Button size="small" href={DOC_CLUSTER_URL} target="_blank" rel="noreferrer">Cluster Map</Button>
-          <Button size="small" href={DOC_RESOURCES_URL} target="_blank" rel="noreferrer">资源台账文档</Button>
-          <Button size="small" href={DOC_SOURCE_URL} target="_blank" rel="noreferrer">文档源码</Button>
-        </Space>
-      </header>
-
       <Tabs
         className="workspace-tabs"
         activeKey={activeTab}
         onChange={handleTabChange}
+        tabBarExtraContent={(
+          <Space wrap size={8}>
+            <Button size="small" href={DOC_CLUSTER_URL} target="_blank" rel="noreferrer">Cluster Map</Button>
+            <Button size="small" href={DOC_RESOURCES_URL} target="_blank" rel="noreferrer">资源台账文档</Button>
+            <Button size="small" href={DOC_SOURCE_URL} target="_blank" rel="noreferrer">文档源码</Button>
+          </Space>
+        )}
         items={[
           {
             key: 'overview',

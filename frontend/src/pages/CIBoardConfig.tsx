@@ -42,7 +42,7 @@ import './CIBoardConfig.css'
 
 const { Option } = Select
 const { TextArea } = Input
-const { Text, Title } = Typography
+const { Text } = Typography
 
 // ============ Workflow 管理相关类型和函数 ============
 
@@ -611,16 +611,6 @@ function BoardSettings({ can }: { can: Can }) {
 
   return (
     <div className="stripe-page-container cibc-page">
-      {/* 页面标题 */}
-      <div className="cibc-page-header">
-        <Title level={3}>
-          CI 看板配置
-        </Title>
-        <Text type="secondary">
-          配置 CI 看板相关规则
-        </Text>
-      </div>
-
       {/* 配置选项卡 */}
       <Tabs
         activeKey={activeTab}

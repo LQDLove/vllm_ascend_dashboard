@@ -229,14 +229,6 @@ function ResourceDashboardConfig() {
 
   return (
     <div className="stripe-page-container ws-container-scope resource-config-page">
-      <header className="ws-page-header">
-        <div>
-          <h1 className="ws-page-title">资源看板配置</h1>
-          <div className="ws-page-meta">配置 Kubernetes 集群、命名空间、Label 过滤和 NPU 资源名</div>
-        </div>
-        {canEdit && (<Button type="primary" icon={<PlusOutlined />} onClick={openCreateModal}>新增集群</Button>)}
-      </header>
-
       <section
         className="ws-section-card ws-section-card--flush"
         aria-label="集群配置列表"
@@ -244,6 +236,14 @@ function ResourceDashboardConfig() {
         style={{ position: 'relative' }}
       >
         {isFetching && !isLoading && <RefreshProgress label="正在刷新集群配置" />}
+        <div className="ws-section-header">
+          <span className="ws-section-subtitle">共 {data.length} 个集群</span>
+          {canEdit && (
+            <div className="ws-section-actions">
+              <Button type="primary" icon={<PlusOutlined />} onClick={openCreateModal}>新增集群</Button>
+            </div>
+          )}
+        </div>
         <div className="ws-section-body">
           {isLoading && data.length === 0 ? (
             <LoadingState layout="section" label="正在加载集群配置" />

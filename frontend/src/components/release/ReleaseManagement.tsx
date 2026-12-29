@@ -73,7 +73,7 @@ import SyncHistoryTab from './SyncHistoryTab'
 import ComparisonTab from './ComparisonTab'
 import ScheduleSettingsPanel from './ScheduleSettingsPanel'
 
-const { Title, Text } = Typography
+const { Text } = Typography
 const { Option } = Select
 
 const STATUS_LABEL_MAP: Record<string, string> = {
@@ -1340,15 +1340,6 @@ export default function ReleaseManagement() {
 
   return (
     <div className="release-management-page ws-container-scope ws-stack">
-      <div className="release-page-header">
-        <Title level={4} style={{ margin: 0 }}>
-          发布件管理
-        </Title>
-        <Text type="secondary">
-          镜像构建流程全链路分析 · 三方件版本监控 · AI 可信度评估
-        </Text>
-      </div>
-
       <Tabs
         activeKey={activeTab}
         onChange={setActiveTab}

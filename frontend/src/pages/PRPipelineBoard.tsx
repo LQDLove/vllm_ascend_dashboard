@@ -12,7 +12,7 @@ import { useChartPalette, chartTooltipStyle, type ChartPalette } from '../utils/
 import './PRPipelineBoard.css'
 import { BarChart, Bar, AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, Legend, ResponsiveContainer, ReferenceLine, Cell } from 'recharts'
 
-const { Text, Title } = Typography
+const { Text } = Typography
 
 const PIPELINE_STAGE_COLORS: Record<string, string> = {
   submitted: 'default',
@@ -1626,21 +1626,16 @@ const PRPipelineBoard = () => {
 
   return (
     <div className="pr-board ws-container-scope ws-stack">
-      <div className="pr-heading">
-        <div>
-          <Title level={3}>PR 流水线看板</Title>
-          <Text type="secondary">跟踪 Pull Requests 的 Review 和 CI 流水线</Text>
-        </div>
-        <div className="pr-tools">
-          {period && <Select<number> aria-label="统计周期" value={period[0]} onChange={period[1]} options={PERIOD_OPTIONS} />}
-          <SyncButton daysBack={Math.max(overviewPeriod, metricsPeriod, contributorsPeriod)} />
-        </div>
-      </div>
-
       <Tabs
         activeKey={activeTab}
         onChange={setActiveTab}
         className="workspace-tabs pr-view-switch"
+        tabBarExtraContent={(
+          <div className="pr-tools">
+            {period && <Select<number> aria-label="统计周期" value={period[0]} onChange={period[1]} options={PERIOD_OPTIONS} />}
+            <SyncButton daysBack={Math.max(overviewPeriod, metricsPeriod, contributorsPeriod)} />
+          </div>
+        )}
         items={tabItems}
       />
     </div>

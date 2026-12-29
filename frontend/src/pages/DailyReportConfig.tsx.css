@@ -412,6 +412,18 @@
   box-shadow: var(--glass-shadow, var(--shadow-card));
 }
 
+.report-overview--with-action {
+  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+}
+
+.report-overview-action {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 4px clamp(14px, 1.6vw, 24px);
+  border-inline-start: 1px solid var(--border-subtle);
+}
+
 .report-overview-item {
   display: flex;
   align-items: center;
@@ -496,7 +508,8 @@
     width: 100%;
   }
 
-  .report-overview {
+  .report-overview,
+  .report-overview--with-action {
     grid-template-columns: 1fr;
     padding: 0 16px;
   }
@@ -508,6 +521,17 @@
   .report-overview-item + .report-overview-item {
     border-inline-start: 0;
     border-top: 1px solid var(--border-subtle);
+  }
+
+  .report-overview-action {
+    justify-content: stretch;
+    padding: 14px 0;
+    border-inline-start: 0;
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  .report-overview-action .ant-btn {
+    width: 100%;
   }
 
   .report-summary-grid {

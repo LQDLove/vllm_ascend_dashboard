@@ -731,31 +731,6 @@ function UserManagement() {
 
   return (
     <div className="stripe-page-container ws-container-scope ws-stack um-page">
-      {/* 页面标题 */}
-      <div className="stripe-page-header um-page-header">
-        <h1 className="stripe-page-title">用户管理</h1>
-        <div className="um-page-header__actions">
-          <Link className="stripe-action-link" to="/admin/users/permissions">
-            <SafetyOutlined /> 权限中心
-          </Link>
-          <Button
-            icon={<UploadOutlined />}
-            onClick={() => setIsImportModalOpen(true)}
-            disabled={!isSuperAdmin}
-          >
-            批量导入
-          </Button>
-          <Button
-            type="primary"
-            icon={<PlusOutlined />}
-            onClick={handleOpenCreateModal}
-            disabled={!isSuperAdmin}
-          >
-            新建成员
-          </Button>
-        </div>
-      </div>
-
       {/* 语义化搜索与筛选命令栏 */}
       <search
         className="ws-command-bar ws-command-bar--subtle um-command-bar"
@@ -809,6 +784,25 @@ function UserManagement() {
               刷新
             </Button>
           </Tooltip>
+          <span className="ws-command-bar__divider" aria-hidden="true" />
+          <Link className="stripe-action-link" to="/admin/users/permissions">
+            <SafetyOutlined /> 权限中心
+          </Link>
+          <Button
+            icon={<UploadOutlined />}
+            onClick={() => setIsImportModalOpen(true)}
+            disabled={!isSuperAdmin}
+          >
+            批量导入
+          </Button>
+          <Button
+            type="primary"
+            icon={<PlusOutlined />}
+            onClick={handleOpenCreateModal}
+            disabled={!isSuperAdmin}
+          >
+            新建成员
+          </Button>
           <span className="visually-hidden" role="status" aria-live="polite">
             当前共显示 {filteredUsers.length} 位成员
           </span>

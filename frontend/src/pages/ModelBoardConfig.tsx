@@ -59,7 +59,7 @@ import { StartupCommandDisplay } from '../components/StartupCommandDisplay'
 import { usePermissions } from '../hooks/usePermissions'
 import './ModelBoardConfig.css'
 
-const { Title, Text } = Typography
+const { Text } = Typography
 const { TextArea } = Input
 
 interface StartupCommandsEditorProps {
@@ -1464,16 +1464,6 @@ function ModelBoardConfig() {
 
   return (
     <div className="stripe-page-container mbc-page">
-      {/* 页面标题 */}
-      <div className="mbc-page-header">
-        <Title level={3}>
-          模型看板配置
-        </Title>
-        <Text type="secondary">
-          配置模型看板相关规则
-        </Text>
-      </div>
-
       {/* 配置选项卡 */}
       <Tabs
         activeKey={canReadReports ? activeTab : 'models'}

@@ -2650,14 +2650,6 @@ function SystemConfig() {
 
   return (
     <div className="stripe-page-container ws-container-scope ws-stack sysconf-page">
-      {/* 页面标题（画布直排，无外框卡片） */}
-      <header className="ws-page-header">
-        <div>
-          <h1 className="ws-page-title">系统配置</h1>
-          <div className="ws-page-meta">管理系统核心配置和同步设置</div>
-        </div>
-      </header>
-
       {/* 系统状态警告 */}
       {status && !status.scheduler.running && (
         <Alert

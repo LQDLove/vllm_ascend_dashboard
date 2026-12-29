@@ -336,7 +336,6 @@ export default function Main2MainUpgrades() {
   return (
     <div className="ws-container-scope ws-stack m2m-page">
       <div className="m2m-header">
-        <Typography.Title level={3} className="stripe-page-title">Main2Main 升级</Typography.Title>
         <div className="m2m-refresh">
           {data?.synced_at && <span>最近同步 {formatTimezone(data.synced_at)}</span>}
           <Button icon={<ReloadOutlined />} loading={query.isFetching} onClick={() => void query.refetch()}>刷新</Button>

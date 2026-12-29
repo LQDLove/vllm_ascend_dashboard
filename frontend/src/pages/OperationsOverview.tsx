@@ -289,7 +289,7 @@ function OverviewContent({ can }: { can: Can }) {
     >
       <header className="ws-page-header ops-hero">
         <div className="ops-hero-lead">
-          <h1 className="ws-page-title">社区运营总览</h1>
+          <h1 className="visually-hidden">社区运营总览</h1>
           {system.data && (
             <div className="ws-page-meta ops-meta">
               <span className={`workspace-status-pill ${statusTone}`}>
