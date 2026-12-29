@@ -324,7 +324,7 @@ class ContributorSyncCollector:
 
                 # 每批预取 PR 详情，把 GitHub 网络等待并行化；DB 写入仍在
                 # 主循环串行完成，避免并发写同一 session。
-                batch_size = max(1, int(getattr(settings, "CONTRIBUTOR_PR_PREFETCH", 4) or 4))
+                batch_size = self._prefetch_batch_size()
                 if (idx - 1) % batch_size == 0:
                     batch_numbers = [
                         item.get("number")
@@ -446,6 +446,11 @@ class ContributorSyncCollector:
             logger.error("Failed to fetch PRs since %s: %s", since.isoformat(), e)
             return []
 
+    def _prefetch_batch_size(self) -> int:
+        base = max(1, int(getattr(settings, "CONTRIBUTOR_PR_PREFETCH", 4) or 4))
+        tokens = max(1, int(getattr(self.github, "token_count", 1) or 1))
+        return max(1, min(8, base + (tokens - 1) * 2))
+
     # ── 私有方法：处理单个 PR ─────────────────────────────────────
 
     async def _fetch_pr_details(
@@ -468,17 +473,30 @@ class ContributorSyncCollector:
         self._daily_commit_cache.clear()
         self._review_event_cache.clear()
         self._build_plan_cache.clear()
-        results = await asyncio.gather(
-            *(self.github.get_pr_details_concurrent(self.owner, self.repo, number)
-              for number in pr_numbers),
-            return_exceptions=True,
+        details_map = await self.github.get_pr_details_batch(
+            self.owner, self.repo, pr_numbers
         )
-        for number, details in zip(pr_numbers, results, strict=False):
-            if isinstance(details, Exception):
-                # 预取失败不消耗重试次数，处理到该 PR 时再按正常流程请求。
-                logger.warning("Prefetch PR #%s details failed: %s", number, details)
+        missing = [number for number in pr_numbers if number not in details_map]
+        results: list[Any] = []
+        if missing:
+            rest_results = await asyncio.gather(
+                *(self.github.get_pr_details_concurrent(self.owner, self.repo, number)
+                  for number in missing),
+                return_exceptions=True,
+            )
+            for number, details in zip(missing, rest_results, strict=False):
+                if isinstance(details, Exception):
+                    logger.warning("Prefetch PR #%s details failed: %s", number, details)
+                    details_map[number] = details
+                else:
+                    details_map[number] = details
+        for number in pr_numbers:
+            details = details_map.get(number)
+            if details is None or isinstance(details, Exception):
+                results.append(details if details is not None else RuntimeError("prefetch failed"))
                 continue
             self._details_cache[number] = details
+            results.append(details)
         await self._preload_detail_caches(pr_numbers, results)
 
     async def _preload_detail_caches(
@@ -586,19 +604,29 @@ class ContributorSyncCollector:
         self._daily_commit_cache.clear()
         self._review_event_cache.clear()
         self._build_plan_cache.clear()
-        results = await asyncio.gather(
-            *(self._fetch_backfill_details(number) for number in pr_numbers),
-            return_exceptions=True,
+        details_map = await self.github.get_pr_details_batch(
+            self.owner, self.repo, pr_numbers, include_reviews=False
         )
+        missing = [number for number in pr_numbers if number not in details_map]
+        if missing:
+            rest_results = await asyncio.gather(
+                *(self._fetch_backfill_details(number) for number in missing),
+                return_exceptions=True,
+            )
+            for number, details in zip(missing, rest_results, strict=False):
+                if isinstance(details, Exception):
+                    details_map[number] = details
+                else:
+                    details_map[number] = ([], details[0], details[1])
         preload_results: list[Any] = []
-        for number, details in zip(pr_numbers, results, strict=False):
-            if isinstance(details, Exception):
+        for number in pr_numbers:
+            details = details_map.get(number)
+            if isinstance(details, Exception) or details is None:
                 logger.warning("Prefetch backfill PR #%s details failed: %s", number, details)
-                preload_results.append(details)
+                preload_results.append(details if details is not None else RuntimeError("prefetch failed"))
                 continue
-            commits, files = details
-            self._details_cache[number] = ([], commits, files)
-            preload_results.append(([], commits, files))
+            self._details_cache[number] = details
+            preload_results.append(details)
         await self._preload_detail_caches(
             pr_numbers, preload_results, include_build_plans=False
         )
@@ -2501,7 +2529,7 @@ async def backfill_daily_data(
                         if pr_number is None:
                             continue
 
-                        batch_size = max(1, int(getattr(settings, "CONTRIBUTOR_PR_PREFETCH", 4) or 4))
+                        batch_size = collector._prefetch_batch_size()
                         if (idx - 1) % batch_size == 0:
                             batch_numbers = [
                                 item.get("number")
