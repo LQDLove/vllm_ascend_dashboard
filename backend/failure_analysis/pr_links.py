@@ -29,3 +29,14 @@ def reported_attribution(verdict: object, url: object) -> tuple[str | None, str 
     if label == "confirmed" and link is None:
         return "inconclusive", None
     return label, link
+
+
+_PR_REFERENCE = re.compile(
+    r"(?<![a-z])(?:pr|pull request)\s*[:：#]?\s*\d+|github\.com/[^/\s]+/[^/\s]+/pull/\d+"
+    r"|(?:回退|回滚|引入|撤销|revert)\s*#\d+", re.I,
+)
+
+
+def without_pr_claims(text: str) -> str:
+    sentences = re.split(r"(?<=[。！？；\n])|(?<=\.)(?=\s)", text)
+    return "".join(s for s in sentences if not _PR_REFERENCE.search(s)).strip()

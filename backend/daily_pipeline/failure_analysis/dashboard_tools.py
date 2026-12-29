@@ -1,19 +1,18 @@
 """Read-only MCP instruments for a dashboard failure, using audited Daily credentials."""
 
-import json
 import os
-import re
 import zipfile
 from contextlib import AsyncExitStack
+from functools import partial
 from itertools import islice
 from typing import Annotated, Literal
-from urllib.parse import quote
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from daily_pipeline.failure_analysis.agent import AnalysisRequest, parse_actions_link
+from daily_pipeline.failure_analysis.attribution import matches_job_conclusion
 from daily_pipeline.failure_analysis.daily_tools import (
     ANSI_ESCAPE,
     MAX_EXCERPT_LINES,
@@ -34,6 +33,13 @@ from infrastructure.storage.artifact_reader import (
     filter_and_sort_artifacts,
     read_artifact_text_file,
 )
+from tooling.regression_evidence import (
+    ComparisonCache,
+    log_markers,
+    read_repository_evidence,
+    record_evidence,
+    visible_vllm_shas,
+)
 
 
 async def serve():
@@ -50,7 +56,9 @@ async def serve():
             for repo in {repository, "vllm-project/vllm"}
         }
         client = clients[repository]
-        cache = {}
+        record = partial(record_evidence, os.environ.get("DAILY_DSH_EVIDENCE_FILE"))
+        compare_cache: ComparisonCache = {}
+        log_cache: dict[str, tuple[int, str, list[str]]] = {}
         run_artifacts_cache: dict[str, tuple[int, list[dict]]] = {}
         allowed_artifacts: dict[int, dict] = {}
         artifact_zip_cache: dict[int, tuple[bytes, ArtifactIndex]] = {}
@@ -94,14 +102,28 @@ async def serve():
             if not link.job_id or link.repository != repository:
                 return {"job": None, "missing": "Expected an exact Job in the tracked repository"}
             job = await client.json(f"{client.prefix}/actions/jobs/{link.job_id}")
-            if str(job["run_id"]) != link.run_id or job["conclusion"] != (
-                "failure" if target == "failure" else "success"
+            attempt = request.failure_attempt if target == "failure" else request.success_attempt
+            if (
+                not isinstance(job, dict)
+                or type(job.get("id")) is not int or job["id"] != int(link.job_id)
+                or type(job.get("run_id")) is not int or job["run_id"] != int(link.run_id)
+                or type(job.get("run_attempt")) is not int
+                or job["run_attempt"] < 1
+                or (attempt is not None and job["run_attempt"] != attempt)
+                or not matches_job_conclusion(target, job.get("conclusion"))
             ):
-                return {"job": None, "missing": "Job run or conclusion changed"}
+                return {"job": None, "missing": "Job does not match the requested run, attempt or conclusion"}
+            # Workflow metadata identifies the Job. Only log evidence can show the version checked out by Daily.
+            record(
+                "get_ci_job_context", target=target, repository=repository,
+                job_id=job["id"], run_id=job["run_id"], run_attempt=job["run_attempt"],
+                job_name=job.get("name"), head_branch=job.get("head_branch"),
+                head_sha=job.get("head_sha"), conclusion=job["conclusion"],
+            )
             return {
                 "job": {
                     key: job.get(key)
-                    for key in ("id", "name", "run_attempt", "conclusion", "labels", "steps")
+                    for key in ("id", "name", "run_id", "run_attempt", "head_branch", "conclusion", "labels", "steps")
                 }
                 | {"url": url, "workflow_head_sha": job.get("head_sha")}
             }
@@ -114,16 +136,16 @@ async def serve():
             limit: Annotated[int, Field(ge=1, le=MAX_EXCERPT_LINES)] = 12,
         ) -> dict:
             """Search for a literal string or read lines from the complete recorded Job log."""
-            if target not in cache:
-                context = await get_daily_job_context(target)
+            if target not in log_cache:
+                context: dict = await get_daily_job_context(target)
                 if context["job"] is None:
                     return context
                 job = context["job"]
                 log = await client.job_logs(job["id"])
                 if log is None:
                     return {"missing": "GitHub Job log unavailable"}
-                cache[target] = job["url"], ANSI_ESCAPE.sub("", log).splitlines()
-            url, lines = cache[target]
+                log_cache[target] = job["id"], job["url"], ANSI_ESCAPE.sub("", log).splitlines()
+            job_id, url, lines = log_cache[target]
             needle = query.casefold()
             hits = list(
                 islice(
@@ -135,11 +157,16 @@ async def serve():
                     limit + 1,
                 )
             )
+            rows = [{"line": i, "text": line[:MAX_LINE_LENGTH]} for i, line in hits[:limit]]
+            record(
+                "search_ci_job_log", target=target, job_id=job_id, **log_markers(rows),
+                vllm_shas=visible_vllm_shas(rows), ascend_shas=visible_vllm_shas(rows, ascend=True),
+            )
             return {
                 "job_url": url,
                 "line_count": len(lines),
                 "next_line": hits[-1][0] if len(hits) > limit else None,
-                "lines": [{"line": i, "text": line[:MAX_LINE_LENGTH]} for i, line in hits[:limit]],
+                "lines": rows,
             }
 
         @server.tool(annotations=readonly)
@@ -249,53 +276,20 @@ async def serve():
             page: Annotated[int, Field(ge=1, le=100)] = 1,
             offset: Annotated[int, Field(ge=0)] = 0,
         ) -> dict:
-            """Read commit details, compare base...ref, PRs for a commit, a PR's files (ref=number), or a file at a SHA. Use offset for long results."""
+            """Read commit details, compare base...ref, associated PRs, PR files (ref=number), or a file at a SHA.
+
+            Compare page 1 auto-fetches up to 300 commits. Use total_commits for the range
+            size, complete for fetch coverage, and next_offset until null for all fetched text.
+            """
             source = clients.get(repo or repository)
             if source is None:
                 raise ValueError("Repository outside this investigation")
-            if operation == "pr_files":
-                if not re.fullmatch(r"[1-9][0-9]{0,11}", ref):
-                    raise ValueError("Expected a PR number")
-                endpoint = f"pulls/{ref}/files"
-            else:
-                if not re.fullmatch(r"[a-fA-F0-9]{7,40}", ref):
-                    raise ValueError("Expected a tested commit SHA")
-                if operation == "compare":
-                    if not re.fullmatch(r"[a-fA-F0-9]{7,40}", base):
-                        raise ValueError("Expected a base commit SHA")
-                    endpoint = f"compare/{base}...{ref}"
-                elif operation == "file":
-                    if not path or any(p in ("", ".", "..") for p in path.split("/")):
-                        raise ValueError("Expected a repository-relative file path")
-                    endpoint = f"contents/{quote(path, safe='/')}"
-                else:
-                    endpoint = f"commits/{ref}" + (
-                        "/pulls" if operation == "associated_prs" else ""
-                    )
-            if operation == "file":
-                data = await source.content(path, ref)
-            else:
-                raw = await source.json(
-                    f"{source.prefix}/{endpoint}", {"page": page, "per_page": 30}
-                )
-                if operation == "associated_prs":
-                    raw = [
-                        {"number": p["number"], "title": p["title"], "url": p["html_url"]}
-                        for p in raw
-                    ]
-                elif operation == "compare":
-                    raw = {
-                        "status": raw["status"],
-                        "commits": [
-                            {"sha": c["sha"], "title": c["commit"]["message"].splitlines()[0]}
-                            for c in raw["commits"]
-                        ],
-                    }
-                data = json.dumps(raw, ensure_ascii=False)
-            return {
-                "text": data[offset : offset + 12000],
-                "next_offset": offset + 12000 if len(data) > offset + 12000 else None,
-            }
+            return await read_repository_evidence(
+                operation=operation, ref=ref, base=base, path=path, page=page, offset=offset,
+                repository=repo or repository, prefix=source.prefix, fetch_json=source.json,
+                fetch_content=source.content, fetch_errors=(CollectionSourceError, ValueError),
+                compare_cache=compare_cache, record=record,
+            )
 
         await server.run_stdio_async()
 

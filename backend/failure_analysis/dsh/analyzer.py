@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from failure_analysis.dsh.attribution import Attribution
 from failure_analysis.dsh.runtime import CI_REGRESSION_SKILL, CIAnalysisContext
+from failure_analysis.pr_links import without_pr_claims
 
 CICategory = Literal[
     "code",
@@ -173,7 +174,7 @@ def _extract_json_candidate(raw: str) -> str | None:
     text = raw.strip()
     if text.startswith("{") and text.endswith("}"):
         return text
-    blocks = [
+    blocks: list[str] = [
         body.strip()
         for lang, body in MARKDOWN_CODE_BLOCK_RE.findall(text)
         if lang.strip().lower() in {"", "json"} and body.strip().startswith("{")
@@ -257,18 +258,9 @@ def parse_ci_dsh_output(raw: str) -> tuple[CIStructuredAnalysis, bool]:
     )
 
 
-_PR_REFERENCE = re.compile(
-    r"(?<![a-z])(?:pr|pull request)\s*[:：#]?\s*\d+|github\.com/[^/\s]+/[^/\s]+/pull/\d+"
-    r"|(?:回退|回滚|引入|撤销|revert)\s*#\d+", re.I,
-)
-
-
 def _omit_unconfirmed_claims(result: CIStructuredAnalysis) -> None:
     """Keep attribution in its own fields. Never rewrite raw log excerpts or evidence."""
-    def clean(text: str) -> str:
-        sentences = re.split(r"(?<=[。！？；\n])|(?<=\.)(?=\s)", text)
-        return "".join(s for s in sentences if not _PR_REFERENCE.search(s)).strip()
-
+    clean = without_pr_claims
     result.direct_cause = clean(result.direct_cause)
     result.summary = clean(result.summary)
     result.headline = clean(result.headline) or result.direct_cause or result.summary[:120] or "引入原因尚未核实"

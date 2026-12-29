@@ -7,11 +7,11 @@ or touching any ``daily_pipeline`` modules or settings.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import os
 import re
 import zipfile
+from functools import partial
 from itertools import islice
 from typing import Annotated, Any, Literal
 from urllib.parse import quote
@@ -38,6 +38,15 @@ from infrastructure.storage.artifact_reader import (
     filter_and_sort_artifacts,
     read_artifact_text_file,
 )
+from tooling.regression_evidence import (
+    MAX_COMPARE_PAGES,
+    REPOSITORY_CHUNK_SIZE,
+    ComparisonCache,
+    log_markers,
+    read_repository_evidence,
+    record_evidence,
+)
+from tooling.regression_evidence import visible_vllm_shas as _visible_vllm_shas
 
 logger = logging.getLogger(__name__)
 
@@ -46,21 +55,6 @@ MAX_EXCERPT_LINES = 80
 MAX_LINE_LENGTH = 500
 MAX_RUN_JOBS_PAGES = 3
 MAX_FAILED_JOBS_RETURNED = 50
-COMPARE_PAGE_SIZE = 30  # Keep explicit page=N compatible with the original MCP API.
-MAX_COMPARE_PAGES = 10
-MAX_COMPARE_CACHE = 4
-REPOSITORY_CHUNK_SIZE = 12000
-PR_IN_TITLE = re.compile(r"\(#([1-9]\d{0,11})\)\s*$|^Merge pull request #([1-9]\d{0,11})\b")
-PASS_MARKER = re.compile(
-    r"\b[1-9]\d*\s+(?:tests?\s+)?passed\b|::\S+\s+PASSED\b|\bPASSED\s+\S+::\S+"
-    r"|(?:测试用例|测试|用例)(?:全部)?通过(?!率|\s*[:：]?\s*0\b)",
-    re.IGNORECASE,
-)
-VLLM_REVISION = re.compile(
-    r"^(?:vllm-project/)?vllm[ _-]+(?:git[ _-]+)?(?:commit(?:[ _-]+(?:hash|sha))?|sha|revision)"
-    r"\s*[:=]\s*([a-f0-9]{7,40})\s*$",
-    re.IGNORECASE,
-)
 
 
 class CIMcpContext(BaseModel):
@@ -79,47 +73,14 @@ class CIMcpContext(BaseModel):
 
 
 def _record_evidence(operation: str, **fields: Any) -> None:
-    """Private session receipts for attribution checks. Never record raw logs or diffs."""
-    destination = os.environ.get("CI_DSH_EVIDENCE_FILE")
-    if not destination:
-        return
-    try:
-        with open(destination, "a", encoding="utf-8") as stream:
-            stream.write(json.dumps({"operation": operation, **fields}, ensure_ascii=False) + "\n")
-    except OSError:
-        # A missing receipt cannot support attribution. Do not expose the path to the model.
-        logger.warning("Unable to record CI evidence receipt")
-
-
-def _visible_vllm_shas(rows: list[dict[str, Any]]) -> list[str]:
-    """Bind a bare commit hash only to an immediately adjacent upstream vLLM Git block."""
-    shas: set[str] = set()
-    upstream = False
-    previous = -1
-    for row in rows:
-        number = row["line"]
-        if number != previous + 1:
-            upstream = False  # Search hits can skip the vLLM-Ascend header.
-        previous = number
-        text = re.sub(r"^(?:\d{4}-\d{2}-\d{2}T\S+Z\s+)?(?:##\[group\])?", "", row["text"]).strip()
-        if upstream and re.fullmatch(r"Branch:\s*\S+", text, re.I):
-            continue
-        match = VLLM_REVISION.match(text)
-        if upstream and not match:
-            match = re.fullmatch(r"Commit hash:\s*([a-f0-9]{7,40})", text, re.I)
-        if match:
-            shas.add(match[1].lower())
-        upstream = bool(re.fullmatch(r"vllm\s+git information:?", text, re.I))
-    return sorted(shas)
+    record_evidence(os.environ.get("CI_DSH_EVIDENCE_FILE"), operation, **fields)
 
 
 def _record_log(operation: str, target: str, job_id: int | None, result: dict[str, Any]) -> None:
     rows = result.get("lines", [])
-    lines = [row["text"] for row in rows if row["text"].strip()]
     _record_evidence(
         operation, target=target, job_id=job_id,
-        has_lines=bool(lines), passed=any(PASS_MARKER.search(line) for line in lines),
-        vllm_shas=_visible_vllm_shas(rows),
+        **log_markers(rows), vllm_shas=_visible_vllm_shas(rows),
     )
 
 
@@ -170,121 +131,6 @@ async def _gh_get_text(
         return None
     resp.raise_for_status()
     return resp.text
-
-
-async def _load_comparison(
-    client: GitHubAsyncClient, endpoint: str, page: int,
-) -> tuple[dict[str, Any], list[dict[str, str]]]:
-    """Fetch a bounded snapshot. Only a contiguous range from page 1 can be complete."""
-    commits: list[dict[str, str]] = []
-    seen: set[str] = set()
-    total: int | None = None
-    status = ""
-    reason = ""
-    next_page: int | None = page
-    for current in range(page, MAX_COMPARE_PAGES + 1 if page == 1 else page + 1):
-        try:
-            data = await _gh_get_json(
-                client, endpoint, params={"page": current, "per_page": COMPARE_PAGE_SIZE},
-            )
-        except (httpx.HTTPError, ValueError):
-            if current == page:
-                raise
-            reason = "page_fetch_failed"
-            break
-        if not isinstance(data, dict) or not isinstance(data.get("commits"), list):
-            reason = "invalid_page"
-            break
-        count = data.get("total_commits")
-        if current == page:
-            status = str(data.get("status") or "")
-            total = count if type(count) is int and count >= 0 else None
-        elif type(count) is not int or count != total or data.get("status") != status:
-            reason = "inconsistent_page"
-            break
-        batch = data["commits"]
-        for item in batch:
-            sha = str(item.get("sha") or "").lower() if isinstance(item, dict) else ""
-            if not re.fullmatch(r"[a-f0-9]{7,40}", sha) or sha in seen:
-                reason = "invalid_or_repeated_commit"
-                break
-            seen.add(sha)
-            commit = item.get("commit")
-            message = str(commit.get("message") or "") if isinstance(commit, dict) else ""
-            commits.append({"sha": sha, "title": message.partition("\n")[0][:300]})
-        if reason:
-            break
-        if total is None:
-            reason = "unknown_total"
-            next_page = None
-            break
-        remaining = total - (current - 1) * COMPARE_PAGE_SIZE
-        if len(batch) != min(remaining, COMPARE_PAGE_SIZE):
-            reason = "incomplete_page"
-            break
-        if len(batch) == remaining:
-            next_page = None
-            break
-        next_page = current + 1
-    complete = page == 1 and not reason and total == len(commits)
-    return {
-        "status": status,
-        "total_commits": total,
-        "fetched_commits": len(commits),
-        "complete": complete,
-        "has_more": next_page is not None or total is None,
-        "next_page": next_page,
-        "incomplete_reason": None if complete else reason or ("partial_page" if page > 1 else "page_limit"),
-    }, commits
-
-
-def _comparison_window(
-    metadata: dict[str, Any], commits: list[dict[str, str]], offset: int, **identity: Any,
-) -> dict[str, Any]:
-    # Preserve the original JSON text contract. Split between commits so that an
-    # unread suffix never counts as observed evidence for a PR in that suffix.
-    parts = [json.dumps(metadata)[:-1] + ', "commits": [']
-    position = len(parts[0])
-    stop = offset + REPOSITORY_CHUNK_SIZE
-    seen: list[str] = []
-    numbers: set[int] = set()
-    for idx, item in enumerate(commits):
-        part = (", " if idx else "") + json.dumps(item, ensure_ascii=False)
-        end = position + len(part)
-        if offset < position < stop < end:
-            stop = position
-        if offset <= position and end <= stop:
-            seen.append(item["sha"])
-            if match := PR_IN_TITLE.search(item["title"]):
-                numbers.add(int(match[1] or match[2]))
-        parts.append(part)
-        position = end
-    text = "".join(parts) + "]}"
-    next_offset = stop if stop < len(text) else None
-    _record_evidence(
-        "compare", **identity, **metadata, offset=offset, next_offset=next_offset,
-        shas=seen, pr_numbers=sorted(numbers),
-    )
-    return {**metadata, "text": text[offset:stop], "next_offset": next_offset}
-
-
-def _visible_patches(rows: list[dict[str, Any]], offset: int) -> list[str]:
-    """Only credit patch text intersecting this JSON window, not file metadata."""
-    position = 1  # Opening '[' in json.dumps(rows, ensure_ascii=False).
-    files: list[str] = []
-    for row in rows:
-        encoded = json.dumps(row, ensure_ascii=False)
-        patch = row.get("patch")
-        if isinstance(patch, str) and patch.strip() and row.get("filename"):
-            needle = '"patch": "'
-            start = position + encoded.index(needle) + len(needle)
-            end = start + len(json.dumps(patch, ensure_ascii=False)) - 2
-            if start < offset + REPOSITORY_CHUNK_SIZE and end > offset:
-                files.append(row["filename"])
-        position += len(encoded) + 2  # ', ' between rows.
-        if position >= offset + REPOSITORY_CHUNK_SIZE:
-            break
-    return files
 
 
 async def _gh_download_artifact_zip(
@@ -396,7 +242,7 @@ async def _serve_with_context(ctx: CIMcpContext) -> None:
     has_credential = bool(cred)
 
     log_cache: dict[str, tuple[str, list[str]]] = {}
-    compare_cache: dict[tuple[str, int], tuple[dict[str, Any], list[dict[str, str]]]] = {}
+    compare_cache: ComparisonCache = {}
     run_jobs_cache: dict[str, dict[str, Any]] = {}
     run_artifacts_cache: dict[str, list[dict[str, Any]]] = {}
     allowed_artifacts: dict[int, dict[str, Any]] = {}
@@ -731,74 +577,21 @@ async def _serve_with_context(ctx: CIMcpContext) -> None:
                 raise ValueError("Repository outside allowed CI investigation scope")
 
             base_api = f"/repos/{target_repo}"
-            if operation == "pr_files":
-                if not re.fullmatch(r"[1-9][0-9]{0,11}", ref):
-                    raise ValueError("Expected a numeric PR number")
-                raw = await _gh_get_json(
-                    client,
-                    f"{base_api}/pulls/{ref}/files",
-                    params={"page": page, "per_page": 30},
-                )
-                data = json.dumps(raw, ensure_ascii=False)
-                files = _visible_patches(raw, offset)
-                _record_evidence(
-                    operation, repository=target_repo, ref=ref, has_patch=bool(files), files=files,
-                )
-            elif operation == "file":
-                if not re.fullmatch(r"[a-fA-F0-9]{7,40}", ref):
-                    raise ValueError("Expected a commit SHA")
-                if not path or any(part in ("", ".", "..") for part in path.split("/")):
-                    raise ValueError("Expected a repository-relative file path")
-                content = await _gh_get_text(
+
+            async def fetch_content(path: str, ref: str) -> str | None:
+                return await _gh_get_text(
                     client,
                     f"{base_api}/contents/{quote(path, safe='/')}?ref={quote(ref, safe='')}",
                     raw=True,
                 )
-                data = content or ""
-                _record_evidence(
-                    operation, repository=target_repo, ref=ref, path=path,
-                    has_content=bool(data[offset : offset + REPOSITORY_CHUNK_SIZE].strip()),
-                )
-            else:
-                if not re.fullmatch(r"[a-fA-F0-9]{7,40}", ref):
-                    raise ValueError("Expected a commit SHA")
-                if operation == "compare":
-                    if not re.fullmatch(r"[a-fA-F0-9]{7,40}", base):
-                        raise ValueError("Expected a base commit SHA")
-                    endpoint = f"{base_api}/compare/{base}...{ref}"
-                    key = (endpoint, page)
-                    if key not in compare_cache:
-                        snapshot = await _load_comparison(client, endpoint, page)
-                        if len(compare_cache) >= MAX_COMPARE_CACHE:
-                            compare_cache.pop(next(iter(compare_cache)))
-                        compare_cache[key] = snapshot
-                    return _comparison_window(
-                        *compare_cache[key], offset,
-                        repository=target_repo, base=base, ref=ref, page=page,
-                    )
-                elif operation == "associated_prs":
-                    raw_prs = await _gh_get_json(
-                        client,
-                        f"{base_api}/commits/{ref}/pulls",
-                        params={"page": page, "per_page": 30},
-                    )
-                    raw = [
-                        {"number": p.get("number"), "title": p.get("title"), "url": p.get("html_url")}
-                        for p in raw_prs
-                    ]
-                else:
-                    raw = await _gh_get_json(client, f"{base_api}/commits/{ref}")
-                data = json.dumps(raw, ensure_ascii=False)
 
-            text = data[offset : offset + REPOSITORY_CHUNK_SIZE]
-            if operation == "associated_prs":
-                # A title may itself mention a different PR. Only consume the numeric JSON field.
-                numbers = [int(n) for n in re.findall(r'"number": ([1-9]\d{0,11}),', text)]
-                _record_evidence(operation, repository=target_repo, ref=ref, pr_numbers=numbers)
-            return {
-                "text": text,
-                "next_offset": offset + REPOSITORY_CHUNK_SIZE if len(data) > offset + REPOSITORY_CHUNK_SIZE else None,
-            }
+            return await read_repository_evidence(
+                operation=operation, ref=ref, base=base, path=path, page=page, offset=offset,
+                repository=target_repo, prefix=base_api, fetch_json=partial(_gh_get_json, client),
+                fetch_content=fetch_content, fetch_errors=(httpx.HTTPError, ValueError),
+                compare_cache=compare_cache, record=_record_evidence,
+                max_pages=MAX_COMPARE_PAGES, chunk_size=REPOSITORY_CHUNK_SIZE,
+            )
 
         await server.run_stdio_async()
 

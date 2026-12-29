@@ -12,7 +12,7 @@ import {
 } from '../../../services/dailyAnalysis'
 import DailyCasePage from '../cases/DailyCasePage'
 import { formatCollectionTime } from '../collection/collectionDisplay'
-import { ClassificationTag } from '../processing-progress/AnalysisAdvice'
+import { ClassificationTag, DailyPrVerdict } from '../processing-progress/AnalysisAdvice'
 import { dailyTableRefresh } from '../shared/dailyTableRefresh'
 import { useDailyQueryError } from '../shared/useDailyQueryError'
 import { Rating, Reason } from './EvaluationControls'
@@ -58,12 +58,8 @@ function analysisColumns(open: (row: AnalysisRow) => void,
     { title: '问题分类', key: 'classification', width: '9%', render: (_, { analysis }) =>
       analysis.classification ? <ClassificationTag category={analysis.classification.category} /> : '—' },
     { title: '分类评价', key: 'classificationRating', width: '7%', render: (_, row) => rating(row, 'classification') },
-    { title: 'PR 定位', key: 'localization', width: '9%', render: (_, { analysis }) => {
-      if (!analysis.localization) return analysis.localization_error ? '定位未完成' : '—'
-      if (!analysis.localization.candidate_prs.length) return '无候选 PR'
-      return <Space wrap size={4}>{analysis.localization.candidate_prs.map(pr =>
-        <a key={pr.url} href={pr.url} target="_blank" rel="noreferrer">#{pr.url.split('/').filter(Boolean).pop()}</a>)}</Space>
-    } },
+    { title: 'PR 定位', key: 'localization', width: '9%', render: (_, { analysis }) =>
+      <DailyPrVerdict data={analysis} /> },
     { title: '定位评价', key: 'localizationRating', width: '7%', render: (_, row) => rating(row, 'localization') },
     { title: '不准确原因分析', key: 'reason', render: (_, row) => <Reason row={row} evaluation={evaluation} /> },
   ]

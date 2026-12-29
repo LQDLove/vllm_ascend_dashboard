@@ -327,20 +327,6 @@
   flex-wrap: wrap;
 }
 
-.daily-pr-card-link {
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.daily-pr-evidence-collapse {
-  background: var(--surface-raised);
-}
-
-.daily-no-candidate-tag.ant-tag {
-  align-self: flex-start;
-  margin-inline-end: 0;
-}
-
 .daily-comparison-bar {
   display: flex;
   flex-direction: column;
@@ -368,6 +354,7 @@
 .daily-comparison-sha {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 4px;
   color: var(--brand-600);
 }
