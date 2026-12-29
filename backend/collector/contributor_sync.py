@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from contributor_board.classifier import classify_commit
@@ -106,6 +106,16 @@ def _ensure_utc(value: datetime | None) -> datetime | None:
     return value.astimezone(UTC)
 
 
+def _cursor_window_start(cursor: Any, overlap_minutes: int = 5) -> datetime | None:
+    """由上次扫描窗口结束时间计算下一窗口起点，并保留重叠区。"""
+    base = _ensure_utc(getattr(cursor, "last_window_end_at", None)) or _ensure_utc(
+        getattr(cursor, "last_success_at", None)
+    )
+    if base is None:
+        return None
+    return base - timedelta(minutes=overlap_minutes)
+
+
 def _empty_profile() -> dict[str, Any]:
     """新建一个空的贡献者画像聚合桶。"""
     return {
@@ -177,6 +187,10 @@ class ContributorSyncCollector:
         self._profile_since: datetime | None = None
         self._full_sync = False
         self._details_cache: dict[int, tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]] = {}
+        self._daily_pr_cache: dict[int, DailyPR] = {}
+        self._daily_commit_cache: dict[str, DailyCommit] = {}
+        self._review_event_cache: dict[tuple[int, str, datetime], ContributorReviewEvent] = {}
+        self._build_plan_cache: dict[int, ImageBuildPlan] = {}
 
     # ── 入口方法 ──────────────────────────────────────────────────
 
@@ -449,6 +463,11 @@ class ContributorSyncCollector:
         """按批并发预取 PR 详情，数据库写入仍由主循环串行完成。"""
         if not pr_numbers:
             return
+        self._details_cache.clear()
+        self._daily_pr_cache.clear()
+        self._daily_commit_cache.clear()
+        self._review_event_cache.clear()
+        self._build_plan_cache.clear()
         results = await asyncio.gather(
             *(self.github.get_pr_details_concurrent(self.owner, self.repo, number)
               for number in pr_numbers),
@@ -460,6 +479,129 @@ class ContributorSyncCollector:
                 logger.warning("Prefetch PR #%s details failed: %s", number, details)
                 continue
             self._details_cache[number] = details
+        await self._preload_detail_caches(pr_numbers, results)
+
+    async def _preload_detail_caches(
+        self,
+        pr_numbers: list[int],
+        results: list[Any],
+        *,
+        include_build_plans: bool = True,
+    ) -> None:
+        """按批预加载日度 PR、日度 Commit 和 Review 事件，减少逐条查询。"""
+        successful_numbers = [
+            number for number, details in zip(pr_numbers, results, strict=False)
+            if not isinstance(details, Exception)
+        ]
+        if not successful_numbers:
+            return
+        commit_shas = {
+            commit.get("sha", "")
+            for details in results
+            if not isinstance(details, Exception)
+            for commit in details[1]
+            if commit.get("sha")
+        }
+
+        pr_rows = (
+            await self.db.execute(
+                select(DailyPR).where(
+                    DailyPR.project == self.repo_name,
+                    DailyPR.pr_number.in_(successful_numbers),
+                )
+            )
+        ).scalars().all()
+        for row in pr_rows:
+            existing = self._daily_pr_cache.get(row.pr_number)
+            if existing is None or (row.id or 0) > (existing.id or 0):
+                self._daily_pr_cache[row.pr_number] = row
+
+        if commit_shas:
+            commit_rows = (
+                await self.db.execute(
+                    select(DailyCommit).where(
+                        DailyCommit.project == self.repo_name,
+                        DailyCommit.sha.in_(commit_shas),
+                    )
+                )
+            ).scalars().all()
+            for row in commit_rows:
+                existing = self._daily_commit_cache.get(row.sha)
+                if existing is None or (row.id or 0) > (existing.id or 0):
+                    self._daily_commit_cache[row.sha] = row
+
+        review_rows = (
+            await self.db.execute(
+                select(ContributorReviewEvent).where(
+                    ContributorReviewEvent.repo_name == self.repo_name,
+                    ContributorReviewEvent.pr_number.in_(successful_numbers),
+                )
+            )
+        ).scalars().all()
+        for row in review_rows:
+            key = (row.pr_number, row.reviewer, _ensure_utc(row.submitted_at))
+            self._review_event_cache[key] = row
+
+        if include_build_plans:
+            plan_rows = (
+                await self.db.execute(
+                    select(ImageBuildPlan).where(
+                        ImageBuildPlan.repo_name == self.repo_name,
+                        ImageBuildPlan.pr_number.in_(successful_numbers),
+                    )
+                )
+            ).scalars().all()
+            for row in plan_rows:
+                existing = self._build_plan_cache.get(row.pr_number)
+                if existing is None or (row.id or 0) > (existing.id or 0):
+                    self._build_plan_cache[row.pr_number] = row
+
+    async def _fetch_backfill_details(
+        self, pr_number: int
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        commits, files = await asyncio.gather(
+            self.github.get_pr_commits(self.owner, self.repo, pr_number),
+            self.github.get_pr_files(self.owner, self.repo, pr_number),
+            return_exceptions=True,
+        )
+        for result in (commits, files):
+            if isinstance(result, GitHubRateLimitError):
+                raise result
+        if isinstance(commits, Exception):
+            logger.warning("backfill commits PR #%s failed: %s", pr_number, commits)
+            commits = []
+        if isinstance(files, Exception):
+            logger.warning("backfill files PR #%s failed: %s", pr_number, files)
+            files = []
+        return (
+            commits if isinstance(commits, list) else [],
+            files if isinstance(files, list) else [],
+        )
+
+    async def _prefetch_backfill_details(self, pr_numbers: list[int]) -> None:
+        if not pr_numbers:
+            return
+        self._details_cache.clear()
+        self._daily_pr_cache.clear()
+        self._daily_commit_cache.clear()
+        self._review_event_cache.clear()
+        self._build_plan_cache.clear()
+        results = await asyncio.gather(
+            *(self._fetch_backfill_details(number) for number in pr_numbers),
+            return_exceptions=True,
+        )
+        preload_results: list[Any] = []
+        for number, details in zip(pr_numbers, results, strict=False):
+            if isinstance(details, Exception):
+                logger.warning("Prefetch backfill PR #%s details failed: %s", number, details)
+                preload_results.append(details)
+                continue
+            commits, files = details
+            self._details_cache[number] = ([], commits, files)
+            preload_results.append(([], commits, files))
+        await self._preload_detail_caches(
+            pr_numbers, preload_results, include_build_plans=False
+        )
 
     async def _record_review_event(
         self, review: dict[str, Any], pr_number: int
@@ -469,31 +611,35 @@ class ContributorSyncCollector:
         submitted_at = self._parse_datetime(review.get("submitted_at"))
         if not reviewer or submitted_at is None:
             return False
-        existing = (
-            await self.db.execute(
-                select(ContributorReviewEvent).where(
-                    ContributorReviewEvent.repo_name == self.repo_name,
-                    ContributorReviewEvent.pr_number == pr_number,
-                    ContributorReviewEvent.reviewer == reviewer,
-                    ContributorReviewEvent.submitted_at == submitted_at,
+        cache_key = (pr_number, reviewer, submitted_at)
+        existing = self._review_event_cache.get(cache_key)
+        if existing is None:
+            existing = (
+                await self.db.execute(
+                    select(ContributorReviewEvent).where(
+                        ContributorReviewEvent.repo_name == self.repo_name,
+                        ContributorReviewEvent.pr_number == pr_number,
+                        ContributorReviewEvent.reviewer == reviewer,
+                        ContributorReviewEvent.submitted_at == submitted_at,
+                    )
                 )
-            )
-        ).scalars().first()
+            ).scalars().first()
         state = str(review.get("state") or "COMMENTED")
         if existing is not None:
             existing.state = state
             existing.review_id = review.get("id")
+            self._review_event_cache[cache_key] = existing
             return False
-        self.db.add(
-            ContributorReviewEvent(
-                repo_name=self.repo_name,
-                pr_number=pr_number,
-                reviewer=reviewer,
-                review_id=review.get("id"),
-                state=state,
-                submitted_at=submitted_at,
-            )
+        new_event = ContributorReviewEvent(
+            repo_name=self.repo_name,
+            pr_number=pr_number,
+            reviewer=reviewer,
+            review_id=review.get("id"),
+            state=state,
+            submitted_at=submitted_at,
         )
+        self.db.add(new_event)
+        self._review_event_cache[cache_key] = new_event
         return True
 
     async def _process_pr(
@@ -685,14 +831,16 @@ class ContributorSyncCollector:
         self._daily_pr_numbers.add(pr_number)
         self._daily_commit_shas.update(pr_commit_shas)
 
-        stmt = (
-            select(DailyPR)
-            .where(DailyPR.project == project)
-            .where(DailyPR.pr_number == pr_number)
-            .order_by(DailyPR.id.desc())
-        )
-        qr = await self.db.execute(stmt)
-        row = qr.scalars().first()
+        row = self._daily_pr_cache.pop(pr_number, None)
+        if row is None:
+            stmt = (
+                select(DailyPR)
+                .where(DailyPR.project == project)
+                .where(DailyPR.pr_number == pr_number)
+                .order_by(DailyPR.id.desc())
+            )
+            qr = await self.db.execute(stmt)
+            row = qr.scalars().first()
 
         title = pr.get("title") or f"PR #{pr_number}"
         html_url = pr.get("html_url") or f"https://github.com/{project}/pull/{pr_number}"
@@ -788,14 +936,16 @@ class ContributorSyncCollector:
             short_sha = sha[:7]
             commit_html = f"https://github.com/{project}/commit/{sha}"
 
-            stmt = (
-                select(DailyCommit)
-                .where(DailyCommit.project == project)
-                .where(DailyCommit.sha == sha)
-                .order_by(DailyCommit.id.desc())
-            )
-            qr = await self.db.execute(stmt)
-            row = qr.scalars().first()
+            row = self._daily_commit_cache.pop(sha, None)
+            if row is None:
+                stmt = (
+                    select(DailyCommit)
+                    .where(DailyCommit.project == project)
+                    .where(DailyCommit.sha == sha)
+                    .order_by(DailyCommit.id.desc())
+                )
+                qr = await self.db.execute(stmt)
+                row = qr.scalars().first()
 
             if row is None:
                 row = DailyCommit(
@@ -1132,19 +1282,6 @@ class ContributorSyncCollector:
         """
         if not logins:
             return {}
-        pr_rows = (
-            await self.db.execute(
-                select(
-                    DailyPR.author,
-                    DailyPR.pr_number,
-                    DailyPR.state,
-                    DailyPR.created_at,
-                    DailyPR.merged_at,
-                ).where(
-                    DailyPR.project == self.repo_name,
-                )
-            )
-        ).all()
         commit_rows = (
             await self.db.execute(
                 select(
@@ -1159,6 +1296,27 @@ class ContributorSyncCollector:
                 ).where(
                     DailyCommit.project == self.repo_name,
                     DailyCommit.author.in_(logins),
+                )
+            )
+        ).all()
+
+        commit_pr_numbers = {
+            row.pr_number for row in commit_rows if row.pr_number is not None
+        }
+        pr_conditions = [DailyPR.author.in_(logins)]
+        if commit_pr_numbers:
+            pr_conditions.append(DailyPR.pr_number.in_(commit_pr_numbers))
+        pr_rows = (
+            await self.db.execute(
+                select(
+                    DailyPR.author,
+                    DailyPR.pr_number,
+                    DailyPR.state,
+                    DailyPR.created_at,
+                    DailyPR.merged_at,
+                ).where(
+                    DailyPR.project == self.repo_name,
+                    or_(*pr_conditions),
                 )
             )
         ).all()
@@ -1320,6 +1478,82 @@ class ContributorSyncCollector:
                     return existing
                 raise
 
+    async def _prepare_contributors(
+        self,
+        profiles: dict[str, dict[str, Any]],
+    ) -> dict[str, Contributor]:
+        """批量读取/创建贡献者身份，避免每个贡献者独立 session 提交。"""
+        logins = set(profiles)
+        if not logins:
+            return {}
+        rows = (
+            await self.db.execute(select(Contributor).where(Contributor.login.in_(logins)))
+        ).scalars().all()
+        by_login = {row.login: row for row in rows}
+
+        github_ids = {
+            int(prof["_github_id"])
+            for prof in profiles.values()
+            if prof.get("_github_id") not in (None, 0)
+        }
+        if github_ids:
+            id_rows = (
+                await self.db.execute(
+                    select(Contributor).where(Contributor.github_id.in_(github_ids))
+                )
+            ).scalars().all()
+            for row in id_rows:
+                for login, prof in profiles.items():
+                    if prof.get("_github_id") == row.github_id and login not in by_login:
+                        by_login[login] = row
+
+        created: list[Contributor] = []
+        for login, prof in profiles.items():
+            email = prof.get("_email", "") or ""
+            user_info = {
+                "id": prof.get("_github_id"),
+                "name": prof.get("_name"),
+                "avatar_url": prof.get("_avatar_url"),
+                "login": login,
+            }
+            employee_id = self._extract_employee_id(user_info, email)
+            row = by_login.get(login)
+            if row is not None:
+                if user_info.get("name"):
+                    row.name = user_info["name"]
+                if user_info.get("avatar_url"):
+                    row.avatar_url = user_info["avatar_url"]
+                if email:
+                    row.email = email
+                if employee_id:
+                    row.employee_id = employee_id
+                if user_info.get("company"):
+                    row.company = user_info["company"]
+                row.is_community = not bool(employee_id or row.employee_id)
+                row.updated_at = datetime.now(UTC)
+                continue
+
+            github_id = user_info.get("id")
+            actual_github_id = github_id if github_id and github_id != 0 else hash(login) % (2**32)
+            new_row = Contributor(
+                github_id=actual_github_id,
+                login=login,
+                avatar_url=user_info.get("avatar_url") or None,
+                email=email or None,
+                name=user_info.get("name") or None,
+                is_community=not bool(employee_id),
+                role_types=[],
+                company=user_info.get("company") or None,
+                employee_id=employee_id,
+            )
+            self.db.add(new_row)
+            created.append(new_row)
+            by_login[login] = new_row
+
+        if created:
+            await self.db.flush()
+        return by_login
+
     # ── 私有方法：全量重建画像表 ───────────────────────────────────
 
     async def _rebuild_profiles(
@@ -1349,10 +1583,10 @@ class ContributorSyncCollector:
         )
         logger.info("Cleared %s contributor_profiles rows for rebuild", self.repo_name)
 
-        contributor_cache: dict[str, Contributor | None] = {}
+        contributor_map = await self._prepare_contributors(profiles)
         created = 0
         for login, prof in profiles.items():
-            email = prof.pop("_email", "") or ""
+            prof.pop("_email", None)
             daily = daily_metrics.get(login)
             if daily:
                 # 全量与增量共用同一套归属：PR 数按 PR 作者，Commit 和
@@ -1387,14 +1621,7 @@ class ContributorSyncCollector:
             review_ratio = round(review_count / max(1, review_count + pr_total), 4)
 
             # Contributor 主表（身份 + 角色）
-            if login not in contributor_cache:
-                contributor_cache[login] = await self._upsert_contributor(
-                    login,
-                    {"id": prof.get("_github_id"), "name": prof.get("_name"),
-                     "avatar_url": prof.get("_avatar_url")},
-                    email,
-                )
-            contributor = contributor_cache[login]
+            contributor = contributor_map.get(login)
             contributor_id = contributor.id if contributor else None
 
             # 角色推断
@@ -1491,10 +1718,10 @@ class ContributorSyncCollector:
         existing_map = {row.login: row for row in existing_rows}
         daily_metrics = await self._load_daily_profile_metrics(set(profiles))
 
-        contributor_cache: dict[str, Contributor | None] = {}
+        contributor_map = await self._prepare_contributors(profiles)
         affected = 0
         for login, prof in profiles.items():
-            email = prof.pop("_email", "") or ""
+            prof.pop("_email", None)
             new_active_dates = {d for d in prof["active_days"] if d >= active_cutoff}
 
             row = existing_map.get(login)
@@ -1587,14 +1814,7 @@ class ContributorSyncCollector:
             score = calculate_role_score(metrics, weights, role=role)
             tier = assign_tier(score, active_days_90)
 
-            if login not in contributor_cache:
-                contributor_cache[login] = await self._upsert_contributor(
-                    login,
-                    {"id": prof.get("_github_id"), "name": prof.get("_name"),
-                     "avatar_url": prof.get("_avatar_url")},
-                    email,
-                )
-            contributor = contributor_cache[login]
+            contributor = contributor_map.get(login)
 
             roles = detect_roles(
                 merged_pr_count=pr_merged,
@@ -1687,17 +1907,17 @@ class ContributorSyncCollector:
         )
         unique_commit_type = commit_types[0] if commit_types else "Misc"
 
-        # 按 (pr_number, repo_name) 精确匹配；历史数据中同一 pr_number 可能因
-        # 多 repo 口径/多次同步堆积多行，故取 id 最大的最新一行作为 upsert 目标，
-        # 避免 scalar_one_or_none() 在多行时抛 "Multiple rows were found"。
-        stmt = (
-            select(ImageBuildPlan)
-            .where(ImageBuildPlan.pr_number == pr_number)
-            .where(ImageBuildPlan.repo_name == self.repo_name)
-            .order_by(ImageBuildPlan.id.desc())
-        )
-        qr = await self.db.execute(stmt)
-        existing = qr.scalars().first()
+        existing = self._build_plan_cache.pop(pr_number, None)
+        if existing is None:
+            # 历史数据中同一 pr_number 可能堆积多行，取 id 最大的一行。
+            stmt = (
+                select(ImageBuildPlan)
+                .where(ImageBuildPlan.pr_number == pr_number)
+                .where(ImageBuildPlan.repo_name == self.repo_name)
+                .order_by(ImageBuildPlan.id.desc())
+            )
+            qr = await self.db.execute(stmt)
+            existing = qr.scalars().first()
 
         if existing:
             existing.commit_sha = commit_shas[0] if commit_shas else ""
@@ -1804,6 +2024,7 @@ async def sync_contributors(
         repo_since = since_date
         repo_until = until_date
         repo_full = full_resync
+        repo_window_end = _ensure_utc(repo_until) or datetime.now(UTC)
         if use_repo_cursors and since_date is None and until_date is None:
             try:
                 async with AsyncSessionLocal() as cdb:
@@ -1814,17 +2035,14 @@ async def sync_contributors(
             if cursor is None:
                 repo_full = True
             else:
-                base = cursor.last_until_date or (
-                    cursor.last_success_at.date() if cursor.last_success_at else None
-                )
-                if base is None:
+                next_at = _cursor_window_start(cursor)
+                if next_at is None:
                     repo_full = True
                 else:
-                    next_day = base + timedelta(days=1)
-                    if next_day > datetime.now(UTC).date():
+                    if next_at > repo_window_end:
                         logger.info("Sync cursor for %s is already up to date, skipping", repo_key)
                         return SyncResult(synced_at=datetime.now(UTC))
-                    repo_since = datetime(next_day.year, next_day.month, next_day.day, tzinfo=UTC)
+                    repo_since = next_at
         logger.info("=== Starting sync for repo: %s ===", repo_key)
         result = SyncResult(errors=[f"Repo {repo_key}: skipped"])
         try:
@@ -1843,7 +2061,7 @@ async def sync_contributors(
                     )
                     # collect 不再自己提交，由外层统一 commit，实现 Build Plan + 画像原子化
                     result = await collector.collect(
-                        since=repo_since, until=repo_until,
+                        since=repo_since, until=repo_window_end,
                         commit_profiles=False, full_resync=repo_full,
                     )
                     if result.total_prs_scanned == 0:
@@ -1875,8 +2093,10 @@ async def sync_contributors(
                             cursor = ContributorSyncCursor(repo_name=repo_key)
                             cdb.add(cursor)
                         cursor.last_success_at = result.synced_at or datetime.now(UTC)
+                        cursor.last_window_start_at = repo_since
+                        cursor.last_window_end_at = repo_window_end
                         cursor.last_since_date = repo_since.date() if repo_since else None
-                        cursor.last_until_date = repo_until.date() if repo_until else None
+                        cursor.last_until_date = repo_window_end.date()
                         await cdb.commit()
                 except Exception as cursor_exc:
                     logger.warning("Failed to update sync cursor for %s: %s", repo_key, cursor_exc)
@@ -2281,6 +2501,16 @@ async def backfill_daily_data(
                         if pr_number is None:
                             continue
 
+                        batch_size = max(1, int(getattr(settings, "CONTRIBUTOR_PR_PREFETCH", 4) or 4))
+                        if (idx - 1) % batch_size == 0:
+                            batch_numbers = [
+                                item.get("number")
+                                for item in prs[idx - 1:idx - 1 + batch_size]
+                                if item.get("number") is not None
+                                and item.get("number") not in pr_numbers_done
+                            ]
+                            await collector._prefetch_backfill_details(batch_numbers)
+
                         # 跳过断点已完成的
                         if pr_number in pr_numbers_done:
                             continue
@@ -2330,21 +2560,25 @@ async def backfill_daily_data(
                             pr_state == "closed" and bool(pr.get("merged"))
                         )
 
-                        # 拉 commits + files（每个 PR 2 次 API）
+                        # 优先使用批量预取结果，否则回退到两次单独请求。
                         commits: list[dict[str, Any]] = []
                         pr_files: list[dict[str, Any]] = []
-                        try:
-                            commits = await github.get_pr_commits(owner, repo, pr_number)
-                        except GitHubRateLimitError:
-                            raise
-                        except Exception as e:
-                            logger.warning("backfill commits PR #%s failed: %s", pr_number, e)
-                        try:
-                            pr_files = await github.get_pr_files(owner, repo, pr_number)
-                        except GitHubRateLimitError:
-                            raise
-                        except Exception as e:
-                            logger.warning("backfill files PR #%s failed: %s", pr_number, e)
+                        cached = collector._details_cache.pop(pr_number, None)
+                        if cached is not None:
+                            _, commits, pr_files = cached
+                        else:
+                            try:
+                                commits = await github.get_pr_commits(owner, repo, pr_number)
+                            except GitHubRateLimitError:
+                                raise
+                            except Exception as e:
+                                logger.warning("backfill commits PR #%s failed: %s", pr_number, e)
+                            try:
+                                pr_files = await github.get_pr_files(owner, repo, pr_number)
+                            except GitHubRateLimitError:
+                                raise
+                            except Exception as e:
+                                logger.warning("backfill files PR #%s failed: %s", pr_number, e)
 
                         # 写日度明细（幂等 upsert）
                         try:

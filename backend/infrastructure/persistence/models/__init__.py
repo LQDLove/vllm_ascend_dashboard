@@ -1559,6 +1559,8 @@ class ContributorSyncCursor(Base):
 
     repo_name = Column(String(200), primary_key=True)
     last_success_at = Column(TIMESTAMP, nullable=True)
+    last_window_start_at = Column(TIMESTAMP, nullable=True)
+    last_window_end_at = Column(TIMESTAMP, nullable=True)
     last_since_date = Column(Date, nullable=True)
     last_until_date = Column(Date, nullable=True)
     updated_at = Column(TIMESTAMP, default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC))
