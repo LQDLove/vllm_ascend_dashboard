@@ -18,7 +18,7 @@ from fastapi import (
     Response,
     UploadFile,
 )
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from starlette.responses import StreamingResponse
 
 from api.deps import CurrentUser, DbSession
@@ -1662,6 +1662,9 @@ async def list_evaluations(
     workflow_id: int = Query(None),
     branch: str | None = Query(None),
     evaluation_type: str | None = Query(None),
+    trust_level: str | None = Query(None),
+    min_score: float | None = Query(None, ge=0, le=100),
+    max_score: float | None = Query(None, ge=0, le=100),
     start_date: str | None = Query(None),
     end_date: str | None = Query(None),
     page: int = Query(1, ge=1),
@@ -1674,6 +1677,12 @@ async def list_evaluations(
         conditions.append(ReleaseAIEvaluation.branch == branch)
     if evaluation_type:
         conditions.append(ReleaseAIEvaluation.evaluation_type == evaluation_type)
+    if trust_level:
+        conditions.append(ReleaseAIEvaluation.trust_level == trust_level)
+    if min_score is not None:
+        conditions.append(ReleaseAIEvaluation.trust_score >= min_score)
+    if max_score is not None:
+        conditions.append(ReleaseAIEvaluation.trust_score <= max_score)
     if start_date:
         try:
             start_day = date.fromisoformat(start_date)
@@ -1727,6 +1736,22 @@ async def list_evaluations(
         "page": page,
         "page_size": page_size,
     }
+
+
+@router.delete("/release-management/evaluations/demo-seed")
+async def delete_demo_seed_evaluations(
+    db: DbSession,
+    current_user: CurrentUser,
+):
+    if current_user.role not in ("admin", "super_admin"):
+        raise HTTPException(403, "仅管理员可清理演示评估数据")
+    result = await db.execute(
+        delete(ReleaseAIEvaluation).where(
+            ReleaseAIEvaluation.generated_by == "demo-seed"
+        )
+    )
+    await db.commit()
+    return {"deleted": int(result.rowcount or 0)}
 
 
 @router.get("/release-management/evaluations/latest")

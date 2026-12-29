@@ -14,8 +14,10 @@ import {
   Descriptions,
   Drawer,
   Empty,
+  InputNumber,
   message,
   Modal,
+  Popconfirm,
   Select,
   Space,
   Table,
@@ -38,6 +40,7 @@ import {
   getEvaluationDetail,
   getThirdPartyBranches,
   getThirdPartyModuleOverview,
+  deleteDemoSeedEvaluations,
   trustLevelLabel,
   type AIEvaluationSummary,
   type AIEvaluation,
@@ -75,6 +78,87 @@ function trustLevelPreset(level: string | null | undefined): string {
   if (l === 'high') return 'success'
   if (l === 'medium') return 'warning'
   return 'error'
+}
+
+interface CompareSummaryRow {
+  metric: string
+  first: string
+  second: string
+  diff: string
+}
+
+function parseEvaluationReport(evaluation: AIEvaluation): Record<string, unknown> {
+  if (!evaluation.report_content) return {}
+  try {
+    const parsed = JSON.parse(evaluation.report_content)
+    return parsed && typeof parsed === 'object' ? parsed as Record<string, unknown> : {}
+  } catch {
+    return {}
+  }
+}
+
+function buildCompareSummary(
+  first: AIEvaluation,
+  second: AIEvaluation,
+): { rows: CompareSummaryRow[]; addedFindings: string[]; removedFindings: string[] } {
+  const firstReport = parseEvaluationReport(first)
+  const secondReport = parseEvaluationReport(second)
+  const firstBreakdown = (firstReport.algorithm_breakdown || {}) as Record<string, number>
+  const secondBreakdown = (secondReport.algorithm_breakdown || {}) as Record<string, number>
+  const numericRow = (
+    metric: string,
+    a: number | null | undefined,
+    b: number | null | undefined,
+    unit = '',
+  ): CompareSummaryRow => {
+    const av = a ?? null
+    const bv = b ?? null
+    return {
+      metric,
+      first: av == null ? '—' : `${av}${unit}`,
+      second: bv == null ? '—' : `${bv}${unit}`,
+      diff: av == null || bv == null
+        ? '—'
+        : `${bv - av > 0 ? '+' : ''}${Number((bv - av).toFixed(1))}${unit}`,
+    }
+  }
+  const textRow = (metric: string, a: string, b: string): CompareSummaryRow => ({
+    metric,
+    first: a,
+    second: b,
+    diff: a === b ? '一致' : '不同',
+  })
+  const rows: CompareSummaryRow[] = [
+    numericRow('可信度评分', first.trust_score, second.trust_score),
+    numericRow('覆盖次数', first.run_count, second.run_count),
+    textRow('可上线', first.production_ready ? '是' : '否', second.production_ready ? '是' : '否'),
+    textRow('评估模型', first.llm_model || '—', second.llm_model || '—'),
+    textRow(
+      '评估周期',
+      `${first.period_start || '—'} ~ ${first.period_end || '—'}`,
+      `${second.period_start || '—'} ~ ${second.period_end || '—'}`,
+    ),
+    numericRow('成功率维度', firstBreakdown.success, secondBreakdown.success),
+    numericRow('稳定性维度', firstBreakdown.stability, secondBreakdown.stability),
+    numericRow('覆盖率维度', firstBreakdown.coverage, secondBreakdown.coverage),
+    numericRow('合规性维度', firstBreakdown.compliance, secondBreakdown.compliance),
+    numericRow('趋势维度', firstBreakdown.trend, secondBreakdown.trend),
+    numericRow('核心发现数', first.findings?.length, second.findings?.length),
+    numericRow('风险因子数', first.risk_factors?.length, second.risk_factors?.length),
+    numericRow('改进建议数', first.recommendations?.length, second.recommendations?.length),
+    numericRow('数据质量问题数', first.data_quality_issues?.length, second.data_quality_issues?.length),
+  ]
+  const firstTitles = new Set((first.findings || []).map((item) => item.title))
+  const secondTitles = new Set((second.findings || []).map((item) => item.title))
+  return {
+    rows,
+    addedFindings: (second.findings || [])
+      .map((item) => item.title)
+      .filter((title) => !firstTitles.has(title)),
+    removedFindings: (first.findings || [])
+      .map((item) => item.title)
+      .filter((title) => !secondTitles.has(title)),
+  }
 }
 
 /* ===================== ECharts 仪表盘 ===================== */
@@ -642,7 +726,11 @@ function HistoryTable({
   })
   const [pageSize, setPageSize] = useState(20)
   const [dateRangeFilter, setDateRangeFilter] = useState<[Dayjs | null, Dayjs | null] | null>(null)
+  const [trustFilter, setTrustFilter] = useState<string | undefined>()
+  const [minScore, setMinScore] = useState<number | null>(null)
+  const [maxScore, setMaxScore] = useState<number | null>(null)
   const [exporting, setExporting] = useState(false)
+  const [cleaningDemo, setCleaningDemo] = useState(false)
   const [viewingEv, setViewingEv] = useState<AIEvaluationSummary | null>(null)
   const [viewLoading, setViewLoading] = useState(false)
   const [viewDetail, setViewDetail] = useState<AIEvaluation | null>(null)
@@ -653,6 +741,11 @@ function HistoryTable({
   const [compareOpen, setCompareOpen] = useState(false)
   const [compareLoading, setCompareLoading] = useState(false)
   const [compareData, setCompareData] = useState<AIEvaluation[]>([])
+  const [compareSummary, setCompareSummary] = useState<{
+    rows: CompareSummaryRow[]
+    addedFindings: string[]
+    removedFindings: string[]
+  } | null>(null)
   const requestIdRef = useRef(0)
 
   const page = pageState.workflowId === workflowId
@@ -671,6 +764,9 @@ function HistoryTable({
       const result = await listEvaluations(workflowId, page, pageSize, {
         branch: branch || undefined,
         evaluation_type: evaluationType,
+        trust_level: trustFilter,
+        min_score: minScore ?? undefined,
+        max_score: maxScore ?? undefined,
         start_date: dateRangeFilter?.[0]?.format('YYYY-MM-DD'),
         end_date: dateRangeFilter?.[1]?.format('YYYY-MM-DD'),
       })
@@ -686,7 +782,17 @@ function HistoryTable({
         setLoading(false)
       }
     }
-  }, [workflowId, branch, page, pageSize, evaluationType, dateRangeFilter])
+  }, [
+    workflowId,
+    branch,
+    page,
+    pageSize,
+    evaluationType,
+    dateRangeFilter,
+    trustFilter,
+    minScore,
+    maxScore,
+  ])
 
   useEffect(() => {
     void loadData()
@@ -736,6 +842,9 @@ function HistoryTable({
         const result = await listEvaluations(workflowId, pageNo, 100, {
           branch: branch || undefined,
           evaluation_type: evaluationType,
+          trust_level: trustFilter,
+          min_score: minScore ?? undefined,
+          max_score: maxScore ?? undefined,
           start_date: dateRangeFilter?.[0]?.format('YYYY-MM-DD'),
           end_date: dateRangeFilter?.[1]?.format('YYYY-MM-DD'),
         })
@@ -801,11 +910,26 @@ function HistoryTable({
         selectedEvalKeys.map((id) => getEvaluationDetail(id)),
       )
       setCompareData([first, second])
+      setCompareSummary(buildCompareSummary(first, second))
       setCompareOpen(true)
     } catch {
       message.error('加载对比评估详情失败')
     } finally {
       setCompareLoading(false)
+    }
+  }
+
+  const handleCleanupDemo = async () => {
+    setCleaningDemo(true)
+    try {
+      const result = await deleteDemoSeedEvaluations()
+      message.success(`已清理 ${result.deleted} 条演示评估数据`)
+      setSelectedEvalKeys([])
+      await loadData()
+    } catch {
+      message.error('清理演示数据失败，请确认管理员权限')
+    } finally {
+      setCleaningDemo(false)
     }
   }
 
@@ -931,6 +1055,43 @@ function HistoryTable({
             <Tag color="blue">
               {evaluationType === 'release_readiness' ? '发布就绪评估' : '可信度评估'}
             </Tag>
+            <Select
+              allowClear
+              placeholder="信任等级"
+              value={trustFilter}
+              onChange={(value) => {
+                setTrustFilter(value)
+                setPage(1)
+              }}
+              style={{ width: 110 }}
+              options={[
+                { value: 'high', label: '高' },
+                { value: 'medium', label: '中' },
+                { value: 'low', label: '低' },
+              ]}
+            />
+            <InputNumber
+              min={0}
+              max={100}
+              placeholder="最低分"
+              value={minScore}
+              onChange={(value) => {
+                setMinScore(value)
+                setPage(1)
+              }}
+              style={{ width: 88 }}
+            />
+            <InputNumber
+              min={0}
+              max={100}
+              placeholder="最高分"
+              value={maxScore}
+              onChange={(value) => {
+                setMaxScore(value)
+                setPage(1)
+              }}
+              style={{ width: 88 }}
+            />
             <RangePicker
               value={dateRangeFilter}
               onChange={(value) => {
@@ -957,6 +1118,16 @@ function HistoryTable({
             <Button icon={<ReloadOutlined />} onClick={() => { void loadData() }}>
               刷新
             </Button>
+            <Popconfirm
+              title="删除所有 generated_by=demo-seed 的评估记录？"
+              okText="清理"
+              cancelText="取消"
+              onConfirm={() => void handleCleanupDemo()}
+            >
+              <Button danger loading={cleaningDemo}>
+                清理演示数据
+              </Button>
+            </Popconfirm>
           </div>
         </div>
         <div className="ws-section-body">
@@ -1049,6 +1220,48 @@ function HistoryTable({
                 {compareData[1].run_count - compareData[0].run_count}
               </Text>
             </Space>
+            {compareSummary && (
+              <>
+                <Table
+                  size="small"
+                  pagination={false}
+                  rowKey="metric"
+                  dataSource={compareSummary.rows}
+                  scroll={{ x: 'max-content' }}
+                  columns={[
+                    { title: '指标', dataIndex: 'metric', width: 160 },
+                    { title: '评估 A', dataIndex: 'first', width: 240 },
+                    { title: '评估 B', dataIndex: 'second', width: 240 },
+                    {
+                      title: '差异',
+                      dataIndex: 'diff',
+                      width: 120,
+                      render: (value: string) => (
+                        <Tag color={value === '一致' || value === '+0' ? 'default' : value === '不同' ? 'orange' : 'blue'}>
+                          {value}
+                        </Tag>
+                      ),
+                    },
+                  ]}
+                />
+                {(compareSummary.addedFindings.length > 0 || compareSummary.removedFindings.length > 0) && (
+                  <Space direction="vertical" size={4}>
+                    {compareSummary.addedFindings.length > 0 && (
+                      <Text style={{ fontSize: 12 }}>
+                        <Tag color="green">新增发现</Tag>
+                        {compareSummary.addedFindings.join('；')}
+                      </Text>
+                    )}
+                    {compareSummary.removedFindings.length > 0 && (
+                      <Text style={{ fontSize: 12 }}>
+                        <Tag color="red">减少发现</Tag>
+                        {compareSummary.removedFindings.join('；')}
+                      </Text>
+                    )}
+                  </Space>
+                )}
+              </>
+            )}
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
               {compareData.map((item) => (
                 <div key={item.id}>

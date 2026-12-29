@@ -1618,6 +1618,9 @@ export const listEvaluations = async (
   filters?: {
     branch?: string
     evaluation_type?: string
+    trust_level?: string
+    min_score?: number
+    max_score?: number
     start_date?: string
     end_date?: string
   },
@@ -1626,6 +1629,9 @@ export const listEvaluations = async (
   if (workflowId) params.workflow_id = workflowId
   if (filters?.branch) params.branch = filters.branch
   if (filters?.evaluation_type) params.evaluation_type = filters.evaluation_type
+  if (filters?.trust_level) params.trust_level = filters.trust_level
+  if (filters?.min_score != null) params.min_score = filters.min_score
+  if (filters?.max_score != null) params.max_score = filters.max_score
   if (filters?.start_date) params.start_date = filters.start_date
   if (filters?.end_date) params.end_date = filters.end_date
   const response = await api.get<{ evaluations: AIEvaluationSummary[]; total: number; page: number; page_size: number }>(
@@ -1653,6 +1659,13 @@ export const getLatestEvaluation = async (
 export const getEvaluationDetail = async (evaluationId: number) => {
   const response = await api.get<AIEvaluation>(
     `/release-management/evaluations/${evaluationId}`,
+  )
+  return response.data
+}
+
+export const deleteDemoSeedEvaluations = async () => {
+  const response = await api.delete<{ deleted: number }>(
+    '/release-management/evaluations/demo-seed',
   )
   return response.data
 }
