@@ -193,7 +193,7 @@ const stageColorFromPalette = (stage: string, p: ChartPalette): string => {
     case 'ci_passed': return p.success
     case 'ci_failed': return p.danger
     case 'merging': return p.brand
-    case 'merged': return p.series[2]
+    case 'merged': return p.merged
     case 'closed': return p.textSecondary
     default: return p.neutral
   }
@@ -277,7 +277,7 @@ const OverviewTab = memo(function OverviewTab({ period, onDrillDown, onSwitchTab
       <div className="ws-kpi-band ws-kpi-band--cols-4 pr-volume-band" role="region" aria-label="PR 状态总览">
         <button
           type="button"
-          className="ws-kpi-item ws-kpi-item--interactive ws-kpi-item--brand pr-volume-item"
+          className="ws-kpi-item ws-kpi-item--interactive ws-kpi-item--brand ws-kpi-item--quiet pr-volume-item"
           aria-label="查看开启的 PR"
           onClick={() => onDrillDown({ state: 'open' })}
         >
@@ -295,7 +295,7 @@ const OverviewTab = memo(function OverviewTab({ period, onDrillDown, onSwitchTab
 
         <button
           type="button"
-          className="ws-kpi-item ws-kpi-item--interactive ws-kpi-item--success pr-volume-item"
+          className="ws-kpi-item ws-kpi-item--interactive ws-kpi-item--success ws-kpi-item--quiet pr-volume-item"
           aria-label="查看已合并的 PR"
           onClick={() => onDrillDown({ state: 'merged' })}
         >
@@ -331,7 +331,7 @@ const OverviewTab = memo(function OverviewTab({ period, onDrillDown, onSwitchTab
 
         <button
           type="button"
-          className="ws-kpi-item ws-kpi-item--interactive ws-kpi-item--warning pr-volume-item"
+          className="ws-kpi-item ws-kpi-item--interactive ws-kpi-item--warning ws-kpi-item--quiet pr-volume-item"
           aria-label="查看草稿 PR"
           onClick={() => onDrillDown({ state: 'open', is_draft: true })}
         >

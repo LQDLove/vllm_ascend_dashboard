@@ -1,5 +1,7 @@
 # Design System Inspiration of Stripe
 
+> 注：本文件为早期 Stripe 布局与阴影参考；看板当前生效的色彩分层、对比度与图表/KPI 配色规范请以 [色彩设计规范（Ascend Tech 色系）](./color-design-spec.md) 为准。
+
 ## 1. Visual Theme & Atmosphere
 
 Stripe's website is the gold standard of fintech design -- a system that manages to feel simultaneously technical and luxurious, precise and warm. The page opens on a clean white canvas (`#ffffff`) with deep navy headings (`#061b31`) and a signature purple (`#533afd`) that functions as both brand anchor and interactive accent. This isn't the cold, clinical purple of enterprise software; it's a rich, saturated violet that reads as confident and premium. The overall impression is of a financial institution redesigned by a world-class type foundry.

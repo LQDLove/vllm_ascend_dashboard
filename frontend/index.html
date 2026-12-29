@@ -13,9 +13,20 @@
           var raw = localStorage.getItem('dashboard.appearance.v1')
           if (!raw) return
           var saved = JSON.parse(raw)
-          var palette = ['#1163d8', '#4c51cf', '#7942ce', '#bb3069', '#b34c12', '#485c78']
+          var legacy = {
+            '#1163d8': '#1668dc',
+            '#4c51cf': '#4f6bed',
+            '#7942ce': '#7c4dff',
+            '#bb3069': '#e02e3d',
+            '#b34c12': '#d97b00',
+            '#485c78': '#475569'
+          }
+          var palette = ['#1668dc', '#4f6bed', '#7c4dff', '#e02e3d', '#d97b00', '#475569']
           var theme = saved && saved.navTheme === 'realDark' ? 'realDark' : 'light'
-          var accent = saved && palette.indexOf(saved.colorPrimary) !== -1 ? saved.colorPrimary : '#1163d8'
+          var rawAccent = saved && typeof saved.colorPrimary === 'string'
+            ? (legacy[saved.colorPrimary.toLowerCase()] || saved.colorPrimary)
+            : ''
+          var accent = palette.indexOf(rawAccent) !== -1 ? rawAccent : '#1668dc'
           var root = document.documentElement
           root.dataset.workspaceTheme = theme
           root.style.setProperty('--accent-base', accent)

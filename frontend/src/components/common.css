@@ -873,9 +873,11 @@ button.ws-kpi-item {
 }
 
 .ws-kpi-item--brand   { --ws-kpi-accent: var(--brand-600); --ws-kpi-value-color: var(--brand-700); }
-.ws-kpi-item--success { --ws-kpi-accent: var(--status-success); --ws-kpi-value-color: var(--status-success); }
-.ws-kpi-item--warning { --ws-kpi-accent: var(--status-warning); --ws-kpi-value-color: var(--status-warning); }
-.ws-kpi-item--danger  { --ws-kpi-accent: var(--status-danger); --ws-kpi-value-color: var(--status-danger); }
+.ws-kpi-item--success { --ws-kpi-accent: var(--success-fill); --ws-kpi-value-color: var(--success-fill); }
+.ws-kpi-item--warning { --ws-kpi-accent: var(--warning-fill); --ws-kpi-value-color: var(--warning-fill); }
+.ws-kpi-item--danger  { --ws-kpi-accent: var(--danger-fill); --ws-kpi-value-color: var(--danger-fill); }
+/* Restrained count KPIs: keep dot/icon semantic while rendering the numeral in calm primary ink. */
+.ws-kpi-item--quiet   { --ws-kpi-value-color: var(--text-primary); }
 
 @container (max-width: 1120px) {
   .ws-kpi-band--cols-7 { grid-template-columns: repeat(4, minmax(0, 1fr)); }

@@ -9,13 +9,23 @@ export const loadingTheme = {
 }
 
 export const palette = [
-  { key: 'blue', title: '海蓝', color: '#1163d8' },
-  { key: 'indigo', title: '靛蓝', color: '#4c51cf' },
-  { key: 'violet', title: '紫罗兰', color: '#7942ce' },
-  { key: 'rose', title: '玫红', color: '#bb3069' },
-  { key: 'orange', title: '琥珀', color: '#b34c12' },
-  { key: 'slate', title: '石墨', color: '#485c78' },
+  { key: 'blue', title: '昇腾蓝', color: '#1668dc' },
+  { key: 'indigo', title: '科技靛', color: '#4f6bed' },
+  { key: 'violet', title: '紫罗兰', color: '#7c4dff' },
+  { key: 'rose', title: '昇腾红', color: '#e02e3d' },
+  { key: 'orange', title: '琥珀金', color: '#d97b00' },
+  { key: 'slate', title: '石墨灰', color: '#475569' },
 ]
+
+/** Seamless migration map for users who saved pre-v2 accent hexes in localStorage. */
+const LEGACY_ACCENT_MAP: Record<string, string> = {
+  '#1163d8': '#1668dc',
+  '#4c51cf': '#4f6bed',
+  '#7942ce': '#7c4dff',
+  '#bb3069': '#e02e3d',
+  '#b34c12': '#d97b00',
+  '#485c78': '#475569',
+}
 export const widths = [
   { label: '紧凑', value: 208 },
   { label: '标准', value: 232 },
@@ -38,9 +48,12 @@ export function readAppearance(raw: string | null): Appearance {
   if (!raw) return defaults
   try {
     const saved = JSON.parse(raw)
+    const rawColor = typeof saved?.colorPrimary === 'string'
+      ? (LEGACY_ACCENT_MAP[saved.colorPrimary.toLowerCase()] ?? saved.colorPrimary)
+      : undefined
     return {
       navTheme: saved?.navTheme === 'realDark' ? 'realDark' : 'light',
-      colorPrimary: palette.find(item => item.color === saved?.colorPrimary)?.color ?? defaults.colorPrimary,
+      colorPrimary: palette.find(item => item.color === rawColor)?.color ?? defaults.colorPrimary,
       siderWidth: widths.find(item => item.value === saved?.siderWidth)?.value ?? defaults.siderWidth,
     }
   } catch {
@@ -113,12 +126,12 @@ export function workspaceTheme({
       colorPrimary,
       // Decouple semantic info blue from the user accent so rose/orange accents
       // never make informational alerts or processing indicators read as errors.
-      colorInfo: dark ? '#6aa6f8' : '#1163d8',
+      colorInfo: dark ? '#5da0ff' : '#1668dc',
+      colorSuccess: dark ? '#34d399' : '#0e9f64',
+      colorWarning: dark ? '#fbbf24' : '#d97b00',
+      colorError: dark ? '#fb6473' : '#e02e3d',
       colorLink: foreground,
       ...(dark && {
-        colorSuccess: '#42cca8',
-        colorWarning: '#f2b15c',
-        colorError: '#f27885',
         colorText: '#eef4ff',
         colorTextSecondary: '#c1cfe5',
         colorTextTertiary: '#93a6c4',

@@ -12,6 +12,19 @@ describe('workspace appearance', () => {
     'falls back to usable defaults for %s', raw => expect(readAppearance(raw)).toEqual(defaults),
   )
 
+  it('migrates legacy v1 accent hexes seamlessly to the Ascend Tech palette', () => {
+    expect(readAppearance(JSON.stringify({ navTheme: 'light', colorPrimary: '#1163d8', siderWidth: 232 }))).toEqual({
+      navTheme: 'light',
+      colorPrimary: '#1668dc',
+      siderWidth: 232,
+    })
+    expect(readAppearance(JSON.stringify({ navTheme: 'realDark', colorPrimary: '#bb3069', siderWidth: 208 }))).toEqual({
+      navTheme: 'realDark',
+      colorPrimary: '#e02e3d',
+      siderWidth: 208,
+    })
+  })
+
   it('decouples semantic colorInfo from custom brand accent and enforces density tokens', () => {
     const rose = palette.find(item => item.key === 'rose')!.color
     const lightTheme = workspaceTheme({ navTheme: 'light', colorPrimary: rose, siderWidth: 232 })

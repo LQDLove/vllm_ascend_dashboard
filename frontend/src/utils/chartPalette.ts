@@ -9,13 +9,17 @@ import { useSyncExternalStore, type CSSProperties } from 'react'
  */
 export interface ChartPalette {
   isDark: boolean
-  /** Ordered categorical series colors (brand first, then harmonized hues). */
+  /** Ordered categorical series colors (brand first, then harmonized Ascend Tech hues). */
   series: string[]
   brand: string
   brandSoft: string
   success: string
+  successInk: string
   warning: string
+  warningInk: string
   danger: string
+  dangerInk: string
+  merged: string
   info: string
   neutral: string
   /** Gridlines / split lines. */
@@ -30,8 +34,8 @@ export interface ChartPalette {
   tooltipBorder: string
 }
 
-const LIGHT_HUES = ['#0f8b8d', '#7a5af8', '#d9822b', '#c2417a', '#3b7d4f', '#5b6b85']
-const DARK_HUES = ['#4fd1c5', '#a996ff', '#f6ad55', '#f38bb8', '#7fd49a', '#9fb0cc']
+const LIGHT_HUES = ['#0d9488', '#4f6bed', '#d97b00', '#e02e3d', '#0e9f64', '#64748b']
+const DARK_HUES = ['#2dd4bf', '#7c9bff', '#fbbf24', '#fb6473', '#34d399', '#94a3b8']
 
 let probe: HTMLSpanElement | null = null
 let ctx: CanvasRenderingContext2D | null = null
@@ -70,31 +74,39 @@ function build(): ChartPalette {
   const isDark = typeof document !== 'undefined'
     && document.documentElement.dataset.workspaceTheme === 'realDark'
   const t = (expr: string, fallback: string) => resolveColor(expr, fallback)
-  const brand = t('var(--brand-600)', isDark ? '#6ea8ff' : '#1163d8')
-  const success = t('var(--status-success)', isDark ? '#5addbb' : '#107451')
-  const warning = t('var(--status-warning)', isDark ? '#ffbf71' : '#a85a06')
-  const danger = t('var(--status-danger)', isDark ? '#ff8995' : '#c53748')
-  const textTertiary = t('var(--text-tertiary)', isDark ? '#a1b2cf' : '#64748d')
-  const surface = t('var(--surface-raised)', isDark ? '#1d293e' : '#ffffff')
+  const brand = t('var(--brand-600)', isDark ? '#5da0ff' : '#1668dc')
+  const success = t('var(--success-fill)', isDark ? '#34d399' : '#0e9f64')
+  const successInk = t('var(--success-ink)', isDark ? '#6ee7b7' : '#0a784b')
+  const warning = t('var(--warning-fill)', isDark ? '#fbbf24' : '#d97b00')
+  const warningInk = t('var(--warning-ink)', isDark ? '#fcd34d' : '#a65300')
+  const danger = t('var(--danger-fill)', isDark ? '#fb6473' : '#e02e3d')
+  const dangerInk = t('var(--danger-ink)', isDark ? '#fda4af' : '#b91c2b')
+  const merged = t('var(--merged-fill)', isDark ? '#7c9bff' : '#4f6bed')
+  const textTertiary = t('var(--text-tertiary)', isDark ? '#93a6c4' : '#64748b')
+  const surface = t('var(--surface-raised)', isDark ? '#192538' : '#ffffff')
   const hues = (isDark ? DARK_HUES : LIGHT_HUES)
   return {
     isDark,
     series: [brand, ...hues],
     brand,
-    brandSoft: t('color-mix(in srgb, var(--brand-600) 18%, transparent)', 'rgba(17, 99, 216, 0.18)'),
+    brandSoft: t('color-mix(in oklab, var(--brand-600) 18%, transparent)', 'rgba(22, 104, 220, 0.18)'),
     success,
+    successInk,
     warning,
+    warningInk,
     danger,
-    info: t('var(--brand-500)', isDark ? '#8dbbff' : '#3484f2'),
-    neutral: textTertiary,
-    grid: t('color-mix(in srgb, var(--border-subtle) 80%, transparent)', isDark ? 'rgba(255,255,255,0.08)' : '#e3e9f1'),
+    dangerInk,
+    merged,
+    info: t('var(--info-fill)', isDark ? '#38bdf8' : '#1496e6'),
+    neutral: t('var(--neutral-fill)', isDark ? '#94a3b8' : '#64748b'),
+    grid: t('color-mix(in oklab, var(--border-subtle) 80%, transparent)', isDark ? 'rgba(255,255,255,0.08)' : '#e2e9f2'),
     axis: t('var(--border-strong)', isDark ? 'rgba(255,255,255,0.22)' : '#cbd5e1'),
-    text: t('var(--text-primary)', isDark ? '#f0f5ff' : '#0f172a'),
-    textSecondary: t('var(--text-secondary)', isDark ? '#c4d2e8' : '#415575'),
+    text: t('var(--text-primary)', isDark ? '#eef4ff' : '#12233f'),
+    textSecondary: t('var(--text-secondary)', isDark ? '#c1cfe5' : '#415575'),
     textTertiary,
     surface,
     tooltipBg: surface,
-    tooltipBorder: t('var(--border-subtle)', isDark ? 'rgba(255,255,255,0.11)' : '#e3e9f1'),
+    tooltipBorder: t('var(--border-subtle)', isDark ? 'rgba(255,255,255,0.11)' : '#e2e9f2'),
   }
 }
 

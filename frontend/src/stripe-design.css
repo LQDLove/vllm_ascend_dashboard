@@ -13,47 +13,47 @@
 @property --accent-base {
   syntax: '<color>';
   inherits: true;
-  initial-value: #1163d8;
+  initial-value: #1668dc;
 }
 @property --brand-50 {
   syntax: '<color>';
   inherits: true;
-  initial-value: #eef4fc;
+  initial-value: #eef5ff;
 }
 @property --brand-100 {
   syntax: '<color>';
   inherits: true;
-  initial-value: #dee9fa;
+  initial-value: #dcebff;
 }
 @property --brand-200 {
   syntax: '<color>';
   inherits: true;
-  initial-value: #c1d6f5;
+  initial-value: #bdd7fc;
 }
 @property --brand-500 {
   syntax: '<color>';
   inherits: true;
-  initial-value: #4182e0;
+  initial-value: #3d84e8;
 }
 @property --brand-600 {
   syntax: '<color>';
   inherits: true;
-  initial-value: #1163d8;
+  initial-value: #1668dc;
 }
 @property --brand-700 {
   syntax: '<color>';
   inherits: true;
-  initial-value: #0f56bc;
+  initial-value: #0f4fb0;
 }
 @property --focus-ring {
   syntax: '<color>';
   inherits: true;
-  initial-value: #1163d8;
+  initial-value: #1668dc;
 }
 @property --border-focus {
   syntax: '<color>';
   inherits: true;
-  initial-value: rgba(17, 99, 216, 0.2);
+  initial-value: rgba(22, 104, 220, 0.2);
 }
 @property --thumb-surface {
   syntax: '<color>';
@@ -151,16 +151,16 @@
   accent-color: var(--brand-600);
   --app-header-height: 60px;
 
-  /* Product semantic tokens — Brand & Accent.
-     Every brand step derives 1-level from --accent-base, so a custom accent
-     (set on <html> by appearance.ts / index.html) re-tints the whole product. */
-  --accent-base: #1163d8;
-  --brand-50: color-mix(in srgb, var(--accent-base) 7%, #ffffff);
-  --brand-100: color-mix(in srgb, var(--accent-base) 14%, #ffffff);
-  --brand-200: color-mix(in srgb, var(--accent-base) 26%, #ffffff);
-  --brand-500: color-mix(in srgb, var(--accent-base) 80%, #ffffff);
+  /* Product semantic tokens — Brand & Accent (Ascend Tech palette).
+     Every brand step derives 1-level from --accent-base using oklab mixing
+     for perceptual smoothness without neutral-hue drift. */
+  --accent-base: #1668dc;
+  --brand-50: color-mix(in oklab, var(--accent-base) 7%, #ffffff);
+  --brand-100: color-mix(in oklab, var(--accent-base) 14%, #ffffff);
+  --brand-200: color-mix(in oklab, var(--accent-base) 26%, #ffffff);
+  --brand-500: color-mix(in oklab, var(--accent-base) 82%, #ffffff);
   --brand-600: var(--accent-base);
-  --brand-700: color-mix(in srgb, var(--accent-base) 87%, #000000);
+  --brand-700: color-mix(in oklab, var(--accent-base) 82%, #000000);
   --on-accent: #fff;
   --focus-ring: var(--accent-base);
 
@@ -255,26 +255,43 @@
   --text-secondary: #415575;
   --text-tertiary: #5f718b;
 
-  /* Status colors + matching soft surfaces & borders.
-     Info/running is a fixed semantic blue, decoupled from the user accent, so a
-     rose or orange accent never makes "running" read like "failed". */
-  --info-500: #3484f2;
-  --info-600: #1163d8;
-  --info-text: #084fb7;
+  /* Status colors — 3-layer Ascend Tech semantic system (docs/current/color-design-spec.md):
+     1) Fill (--*-fill): vibrant, WCAG 1.4.11 >= 3.0:1 for bars, dots, charts & large KPIs
+     2) Ink  (--*-ink):  crisp text contrast, WCAG 1.4.3 >= 4.5:1 for small tags & inline labels
+     3) Surface/Border:  quiet tinted containers that never compete with focal alerts
+     Info/running stays decoupled from the user accent so rose/orange accents never
+     make informational states read as errors. */
+  --info-fill: #1496e6;
+  --info-ink: #0369a1;
+  --info-500: var(--info-fill);
+  --info-600: #1668dc;
+  --info-text: var(--info-ink);
   --brand-text: var(--brand-700);
+  --success-fill: #0e9f64;
+  --success-ink: #0a784b;
+  --warning-fill: #d97b00;
+  --warning-ink: #a65300;
+  --danger-fill: #e02e3d;
+  --danger-ink: #b91c2b;
+  --merged-fill: #4f6bed;
+  --merged-ink: #374fc4;
+  --neutral-fill: #64748b;
+  --neutral-muted: #94a3b8;
   --status-info: var(--info-600);
-  --status-success: #107451;
-  --status-success-hover: #3b8d70;
-  --status-warning: #a85a06;
-  --status-danger: #c53748;
-  --info-surface: #f0f6ff;
-  --info-border: #bfd9ff;
-  --success-surface: #ecfdf5;
-  --success-border: #bce8d5;
+  --status-success: var(--success-fill);
+  --status-success-hover: #0a8a56;
+  --status-warning: var(--warning-fill);
+  --status-danger: var(--danger-fill);
+  --info-surface: #eff8ff;
+  --info-border: #bae0ff;
+  --success-surface: #ecfdf4;
+  --success-border: #b3ecd2;
   --warning-surface: #fff8eb;
-  --warning-border: #f3d9ae;
-  --danger-surface: #fff2f4;
-  --danger-border: #f9ccd3;
+  --warning-border: #fad89e;
+  --danger-surface: #fff1f2;
+  --danger-border: #fecdd3;
+  --merged-surface: #eef2ff;
+  --merged-border: #c7d2fe;
 
   /* Border scale */
   --border-divider: #ebf0f7;
@@ -327,8 +344,10 @@
   --color-heading: var(--text-primary);
   --color-label: var(--text-secondary);
   --color-body: var(--text-tertiary);
-  --success-green: #15be53;
-  --success-text: var(--status-success);
+  --success-green: var(--success-fill);
+  --success-text: var(--success-ink);
+  --warning-text: var(--warning-ink);
+  --danger-text: var(--danger-ink);
 
   /* Surface & Borders */
   --border-default: var(--border-subtle);
@@ -515,25 +534,41 @@
   --ws-band-surface: var(--panel-surface);
   --ws-band-divider: var(--border-subtle);
 
-  /* Status colors + pre-computed soft surfaces & borders (Dark) */
-  --info-500: #7cb3ff;
-  --info-600: #6aa6f8;
-  --info-text: #a9cbff;
-  --status-info: var(--info-text);
-  --status-success: #56ddb9;
-  --status-success-hover: #74e3c6;
-  --status-warning: #ffbf71;
-  --status-danger: #ff8995;
-  --success-green: var(--status-success);
-  --success-text: var(--status-success);
-  --info-surface: #273954;
-  --info-border: rgba(124, 179, 255, 0.34);
-  --success-surface: #213d49;
-  --success-border: rgba(86, 221, 185, 0.32);
-  --warning-surface: #393b40;
-  --warning-border: rgba(255, 191, 113, 0.34);
-  --danger-surface: #393345;
-  --danger-border: rgba(255, 137, 149, 0.34);
+  /* Status colors — 3-layer Ascend Tech semantic system (Dark, card #192538) */
+  --info-fill: #38bdf8;
+  --info-ink: #7dd3fc;
+  --info-500: var(--info-fill);
+  --info-600: #5da0ff;
+  --info-text: var(--info-ink);
+  --success-fill: #34d399;
+  --success-ink: #6ee7b7;
+  --warning-fill: #fbbf24;
+  --warning-ink: #fcd34d;
+  --danger-fill: #fb6473;
+  --danger-ink: #fda4af;
+  --merged-fill: #7c9bff;
+  --merged-ink: #a5bcff;
+  --neutral-fill: #94a3b8;
+  --neutral-muted: #64748b;
+  --status-info: var(--info-600);
+  --status-success: var(--success-fill);
+  --status-success-hover: #5be0ad;
+  --status-warning: var(--warning-fill);
+  --status-danger: var(--danger-fill);
+  --success-green: var(--success-fill);
+  --success-text: var(--success-ink);
+  --warning-text: var(--warning-ink);
+  --danger-text: var(--danger-ink);
+  --info-surface: rgba(22, 104, 220, 0.18);
+  --info-border: rgba(93, 160, 255, 0.34);
+  --success-surface: rgba(52, 211, 153, 0.14);
+  --success-border: rgba(52, 211, 153, 0.30);
+  --warning-surface: rgba(251, 191, 36, 0.14);
+  --warning-border: rgba(251, 191, 36, 0.30);
+  --danger-surface: rgba(224, 46, 61, 0.18);
+  --danger-border: rgba(251, 100, 115, 0.34);
+  --merged-surface: rgba(124, 155, 255, 0.16);
+  --merged-border: rgba(124, 155, 255, 0.34);
 
   /* Elevation scale (Dark — 3 levels) */
   --shadow-sm: 0 1px 2px rgba(2, 6, 16, 0.36), 0 8px 22px -8px rgba(2, 6, 16, 0.44);

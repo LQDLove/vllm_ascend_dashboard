@@ -883,27 +883,33 @@ html { scroll-behavior: smooth; }
 }
 
 .app-content .ant-tag:is(.ant-tag-success, .ant-tag-green, .ant-tag-lime) {
-  color: var(--status-success);
+  color: var(--success-ink);
   border-color: var(--success-border);
   background: var(--success-surface);
 }
 
 .app-content .ant-tag:is(.ant-tag-error, .ant-tag-red) {
-  color: var(--status-danger);
+  color: var(--danger-ink);
   border-color: var(--danger-border);
   background: var(--danger-surface);
 }
 
 .app-content .ant-tag:is(.ant-tag-warning, .ant-tag-gold, .ant-tag-orange) {
-  color: var(--status-warning);
+  color: var(--warning-ink);
   border-color: var(--warning-border);
   background: var(--warning-surface);
 }
 
 .app-content .ant-tag:is(.ant-tag-processing, .ant-tag-blue) {
-  color: var(--info-text);
+  color: var(--info-ink);
   border-color: var(--info-border);
   background: var(--info-surface);
+}
+
+.app-content .ant-tag:is(.ant-tag-purple, .ant-tag-geekblue) {
+  color: var(--merged-ink);
+  border-color: var(--merged-border);
+  background: var(--merged-surface);
 }
 
 .app-content .ant-tag:not([class*="ant-tag-"]):not(.ant-tag-has-color),
