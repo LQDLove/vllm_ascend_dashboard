@@ -1024,6 +1024,32 @@ function HistoryTable({
     }
   }
 
+  const handleExportCompare = () => {
+    if (compareData.length !== 2 || !compareSummary) return
+    const escape = (value: unknown) => `"${String(value ?? '').replace(/"/g, '""')}"`
+    const rows: unknown[][] = [
+      ['评估结果对比', `A=#${compareData[0].id}`, `B=#${compareData[1].id}`],
+      ['指标', '评估 A', '评估 B', '差异'],
+      ...compareSummary.rows.map((row) => [row.metric, row.first, row.second, row.diff]),
+      [],
+      ['新增发现', compareSummary.addedFindings.join('；')],
+      ['减少发现', compareSummary.removedFindings.join('；')],
+      ['新增风险', compareSummary.addedRisks.join('；')],
+      ['减少风险', compareSummary.removedRisks.join('；')],
+      ['新增建议', compareSummary.addedRecommendations.join('；')],
+      ['减少建议', compareSummary.removedRecommendations.join('；')],
+    ]
+    const csv = rows.map((row) => row.map(escape).join(',')).join('\n')
+    const blob = new Blob([`\ufeff${csv}`], { type: 'text/csv;charset=utf-8;' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `ai_evaluation_compare_${compareData[0].id}_${compareData[1].id}.csv`
+    link.click()
+    URL.revokeObjectURL(url)
+    message.success('已导出评估对比结果')
+  }
+
   const handleCleanupDemo = async () => {
     setCleaningDemo(true)
     try {
@@ -1305,7 +1331,11 @@ function HistoryTable({
         title="评估结果对比"
         open={compareOpen}
         onCancel={() => setCompareOpen(false)}
-        footer={null}
+        footer={
+          <Button icon={<DownloadOutlined />} onClick={handleExportCompare}>
+            导出对比 CSV
+          </Button>
+        }
         width={1280}
         styles={{ body: { maxHeight: '74vh', overflowY: 'auto' } }}
       >
@@ -1454,6 +1484,7 @@ export default function AIEvaluationTab({
   const [branchOptions, setBranchOptions] = useState<string[]>([])
   const [trendPoints, setTrendPoints] = useState<AIEvaluationTrendPoint[]>([])
   const [trendLoading, setTrendLoading] = useState(false)
+  const [trendDays, setTrendDays] = useState(90)
   const [reloadKey, setReloadKey] = useState(0)
   const [triggerLoading, setTriggerLoading] = useState(false)
   const [pendingTask, setPendingTask] = useState<PendingEvaluationTask | null>(null)
@@ -1552,7 +1583,7 @@ export default function AIEvaluationTab({
         aiWorkflowId,
         selectedBranch ?? null,
         evalType,
-        90,
+        trendDays,
       )
       setTrendPoints(result.points || [])
     } catch {
@@ -1560,7 +1591,7 @@ export default function AIEvaluationTab({
     } finally {
       setTrendLoading(false)
     }
-  }, [aiWorkflowId, selectedBranch, evalType])
+  }, [aiWorkflowId, selectedBranch, evalType, trendDays])
 
   useEffect(() => {
     void loadTrend()
@@ -1855,8 +1886,19 @@ export default function AIEvaluationTab({
             </h3>
           </div>
           <div className="ws-section-actions">
+            <Select
+              size="small"
+              value={trendDays}
+              onChange={setTrendDays}
+              style={{ width: 100 }}
+              options={[
+                { value: 7, label: '近 7 天' },
+                { value: 30, label: '近 30 天' },
+                { value: 90, label: '近 90 天' },
+              ]}
+            />
             <Text type="secondary" style={{ fontSize: 12 }}>
-              {evalType === 'release_readiness' ? '发布就绪评估' : '可信度评估'} · 近 90 天
+              {evalType === 'release_readiness' ? '发布就绪评估' : '可信度评估'}
             </Text>
             <Button size="small" icon={<ReloadOutlined />} onClick={() => void loadTrend()}>
               刷新
