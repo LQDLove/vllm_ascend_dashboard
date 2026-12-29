@@ -38,12 +38,14 @@ import {
   listEvaluations,
   getLatestEvaluation,
   getEvaluationDetail,
+  getEvaluationTrend,
   getThirdPartyBranches,
   getThirdPartyModuleOverview,
   deleteDemoSeedEvaluations,
   trustLevelLabel,
   type AIEvaluationSummary,
   type AIEvaluation,
+  type AIEvaluationTrendPoint,
   type ThirdPartyModuleOverview,
   type Workflow,
 } from '../../services/releaseManagement'
@@ -100,7 +102,15 @@ function parseEvaluationReport(evaluation: AIEvaluation): Record<string, unknown
 function buildCompareSummary(
   first: AIEvaluation,
   second: AIEvaluation,
-): { rows: CompareSummaryRow[]; addedFindings: string[]; removedFindings: string[] } {
+): {
+  rows: CompareSummaryRow[]
+  addedFindings: string[]
+  removedFindings: string[]
+  addedRisks: string[]
+  removedRisks: string[]
+  addedRecommendations: string[]
+  removedRecommendations: string[]
+} {
   const firstReport = parseEvaluationReport(first)
   const secondReport = parseEvaluationReport(second)
   const firstBreakdown = (firstReport.algorithm_breakdown || {}) as Record<string, number>
@@ -138,6 +148,7 @@ function buildCompareSummary(
       `${first.period_start || '—'} ~ ${first.period_end || '—'}`,
       `${second.period_start || '—'} ~ ${second.period_end || '—'}`,
     ),
+    textRow('分支', first.branch || '未区分分支', second.branch || '未区分分支'),
     numericRow('成功率维度', firstBreakdown.success, secondBreakdown.success),
     numericRow('稳定性维度', firstBreakdown.stability, secondBreakdown.stability),
     numericRow('覆盖率维度', firstBreakdown.coverage, secondBreakdown.coverage),
@@ -150,6 +161,10 @@ function buildCompareSummary(
   ]
   const firstTitles = new Set((first.findings || []).map((item) => item.title))
   const secondTitles = new Set((second.findings || []).map((item) => item.title))
+  const firstRiskNames = new Set((first.risk_factors || []).map((item) => item.name))
+  const secondRiskNames = new Set((second.risk_factors || []).map((item) => item.name))
+  const firstRecTitles = new Set((first.recommendations || []).map((item) => item.title))
+  const secondRecTitles = new Set((second.recommendations || []).map((item) => item.title))
   return {
     rows,
     addedFindings: (second.findings || [])
@@ -158,6 +173,18 @@ function buildCompareSummary(
     removedFindings: (first.findings || [])
       .map((item) => item.title)
       .filter((title) => !secondTitles.has(title)),
+    addedRisks: (second.risk_factors || [])
+      .map((item) => item.name)
+      .filter((name) => !firstRiskNames.has(name)),
+    removedRisks: (first.risk_factors || [])
+      .map((item) => item.name)
+      .filter((name) => !secondRiskNames.has(name)),
+    addedRecommendations: (second.recommendations || [])
+      .map((item) => item.title)
+      .filter((title) => !firstRecTitles.has(title)),
+    removedRecommendations: (first.recommendations || [])
+      .map((item) => item.title)
+      .filter((title) => !secondRecTitles.has(title)),
   }
 }
 
@@ -233,6 +260,88 @@ function GaugeChart({ score, size = 'normal' }: { score: number | null; size?: '
 }
 
 /* ===================== 评估触发区 ===================== */
+
+function EvaluationTrendChart({ points }: { points: AIEvaluationTrendPoint[] }) {
+  const domRef = useRef<HTMLDivElement | null>(null)
+  const p = useChartPalette()
+
+  useEffect(() => {
+    if (!domRef.current || points.length === 0) return
+    const chart = echarts.init(domRef.current)
+    const resize = () => chart.resize()
+    window.addEventListener('resize', resize)
+    const labels = points.map((item) =>
+      item.generated_at ? formatTimezone(item.generated_at, 'MM-DD HH:mm') : `#${item.id}`,
+    )
+    chart.setOption({
+      tooltip: {
+        trigger: 'axis',
+        formatter: (params: unknown) => {
+          const list = Array.isArray(params) ? params : [params]
+          const first = list[0] as { dataIndex?: number; name?: string }
+          const point = points[first?.dataIndex ?? -1]
+          if (!point) return String(first?.name || '')
+          return [
+            `${formatTimezone(point.generated_at)}`,
+            `评分：${point.trust_score ?? '—'}`,
+            `等级：${point.trust_level || '—'}`,
+            `可上线：${point.production_ready ? '是' : '否'}`,
+            `覆盖：${point.run_count} 次`,
+            `分支：${point.branch || '未区分分支'}`,
+            `模型：${point.llm_model || '—'}`,
+          ].join('<br/>')
+        },
+      },
+      grid: { left: 48, right: 24, top: 36, bottom: 36 },
+      xAxis: {
+        type: 'category',
+        data: labels,
+        axisLabel: { fontSize: 11, color: p.textTertiary },
+        axisLine: { lineStyle: { color: p.axis } },
+        tickLine: { show: false },
+      },
+      yAxis: {
+        type: 'value',
+        min: 0,
+        max: 100,
+        axisLabel: { fontSize: 11, color: p.textTertiary },
+        splitLine: { lineStyle: { color: p.grid, type: 'dashed' } },
+      },
+      series: [{
+        type: 'line',
+        name: '可信度评分',
+        smooth: true,
+        connectNulls: true,
+        data: points.map((item) => ({
+          value: item.trust_score,
+          itemStyle: { color: scoreChartColor(item.trust_score, p) },
+        })),
+        lineStyle: { width: 2, color: p.brand },
+        symbolSize: 7,
+        markLine: {
+          silent: true,
+          symbol: 'none',
+          lineStyle: { type: 'dashed', color: p.warning },
+          label: { formatter: '80 分', fontSize: 10, color: p.textTertiary },
+          data: [{ yAxis: 80 }, { yAxis: 60 }],
+        },
+      }],
+    })
+    return () => {
+      window.removeEventListener('resize', resize)
+      chart.dispose()
+    }
+  }, [points, p])
+
+  if (points.length === 0) {
+    return (
+      <div className="ws-empty-state">
+        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无评估趋势数据" />
+      </div>
+    )
+  }
+  return <div ref={domRef} style={{ width: '100%', height: 280 }} />
+}
 
 interface TriggerFormValues {
   evaluation_type: string
@@ -741,11 +850,7 @@ function HistoryTable({
   const [compareOpen, setCompareOpen] = useState(false)
   const [compareLoading, setCompareLoading] = useState(false)
   const [compareData, setCompareData] = useState<AIEvaluation[]>([])
-  const [compareSummary, setCompareSummary] = useState<{
-    rows: CompareSummaryRow[]
-    addedFindings: string[]
-    removedFindings: string[]
-  } | null>(null)
+  const [compareSummary, setCompareSummary] = useState<ReturnType<typeof buildCompareSummary> | null>(null)
   const requestIdRef = useRef(0)
 
   const page = pageState.workflowId === workflowId
@@ -1244,7 +1349,12 @@ function HistoryTable({
                     },
                   ]}
                 />
-                {(compareSummary.addedFindings.length > 0 || compareSummary.removedFindings.length > 0) && (
+                {(compareSummary.addedFindings.length > 0
+                  || compareSummary.removedFindings.length > 0
+                  || compareSummary.addedRisks.length > 0
+                  || compareSummary.removedRisks.length > 0
+                  || compareSummary.addedRecommendations.length > 0
+                  || compareSummary.removedRecommendations.length > 0) && (
                   <Space direction="vertical" size={4}>
                     {compareSummary.addedFindings.length > 0 && (
                       <Text style={{ fontSize: 12 }}>
@@ -1256,6 +1366,30 @@ function HistoryTable({
                       <Text style={{ fontSize: 12 }}>
                         <Tag color="red">减少发现</Tag>
                         {compareSummary.removedFindings.join('；')}
+                      </Text>
+                    )}
+                    {compareSummary.addedRisks.length > 0 && (
+                      <Text style={{ fontSize: 12 }}>
+                        <Tag color="orange">新增风险</Tag>
+                        {compareSummary.addedRisks.join('；')}
+                      </Text>
+                    )}
+                    {compareSummary.removedRisks.length > 0 && (
+                      <Text style={{ fontSize: 12 }}>
+                        <Tag color="green">减少风险</Tag>
+                        {compareSummary.removedRisks.join('；')}
+                      </Text>
+                    )}
+                    {compareSummary.addedRecommendations.length > 0 && (
+                      <Text style={{ fontSize: 12 }}>
+                        <Tag color="blue">新增建议</Tag>
+                        {compareSummary.addedRecommendations.join('；')}
+                      </Text>
+                    )}
+                    {compareSummary.removedRecommendations.length > 0 && (
+                      <Text style={{ fontSize: 12 }}>
+                        <Tag>减少建议</Tag>
+                        {compareSummary.removedRecommendations.join('；')}
                       </Text>
                     )}
                   </Space>
@@ -1318,6 +1452,8 @@ export default function AIEvaluationTab({
   const [latestError, setLatestError] = useState<string | null>(null)
   const [dataOverview, setDataOverview] = useState<ThirdPartyModuleOverview | null>(null)
   const [branchOptions, setBranchOptions] = useState<string[]>([])
+  const [trendPoints, setTrendPoints] = useState<AIEvaluationTrendPoint[]>([])
+  const [trendLoading, setTrendLoading] = useState(false)
   const [reloadKey, setReloadKey] = useState(0)
   const [triggerLoading, setTriggerLoading] = useState(false)
   const [pendingTask, setPendingTask] = useState<PendingEvaluationTask | null>(null)
@@ -1404,6 +1540,31 @@ export default function AIEvaluationTab({
       })
     return () => { cancelled = true }
   }, [aiWorkflowId])
+
+  const loadTrend = useCallback(async () => {
+    if (!aiWorkflowId) {
+      setTrendPoints([])
+      return
+    }
+    setTrendLoading(true)
+    try {
+      const result = await getEvaluationTrend(
+        aiWorkflowId,
+        selectedBranch ?? null,
+        evalType,
+        90,
+      )
+      setTrendPoints(result.points || [])
+    } catch {
+      setTrendPoints([])
+    } finally {
+      setTrendLoading(false)
+    }
+  }, [aiWorkflowId, selectedBranch, evalType])
+
+  useEffect(() => {
+    void loadTrend()
+  }, [loadTrend, reloadKey])
 
   // Poll cleanly while an async evaluation is running; pause when tab hidden, stop on completion/unmount.
   useEffect(() => {
@@ -1685,6 +1846,28 @@ export default function AIEvaluationTab({
           }
         />
       )}
+
+      <section className="ws-section-card ws-section-card--compact" aria-label="评分趋势">
+        <div className="ws-section-header">
+          <div className="ws-section-header__copy">
+            <h3 className="ws-section-title">
+              评分趋势{selectedBranch ? `（${selectedBranch}）` : '（全部分支）'}
+            </h3>
+          </div>
+          <div className="ws-section-actions">
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              {evalType === 'release_readiness' ? '发布就绪评估' : '可信度评估'} · 近 90 天
+            </Text>
+            <Button size="small" icon={<ReloadOutlined />} onClick={() => void loadTrend()}>
+              刷新
+            </Button>
+          </div>
+        </div>
+        <div className="ws-section-body" style={{ position: 'relative' }}>
+          {trendLoading && <RefreshProgress label="正在加载评分趋势" />}
+          <EvaluationTrendChart points={trendPoints} />
+        </div>
+      </section>
 
       {latestError && (
         <Alert

@@ -1754,6 +1754,50 @@ async def delete_demo_seed_evaluations(
     return {"deleted": int(result.rowcount or 0)}
 
 
+@router.get("/release-management/evaluations/trend")
+async def get_evaluation_trend(
+    db: DbSession,
+    current_user: CurrentUser,
+    workflow_id: int = Query(...),
+    branch: str | None = Query(None),
+    evaluation_type: str = Query("trustworthiness"),
+    days: int = Query(90, ge=1, le=365),
+):
+    since = datetime.now(UTC) - timedelta(days=days)
+    conditions = [
+        ReleaseAIEvaluation.workflow_id == workflow_id,
+        ReleaseAIEvaluation.evaluation_type == evaluation_type,
+        ReleaseAIEvaluation.generated_at >= since,
+    ]
+    if branch:
+        conditions.append(ReleaseAIEvaluation.branch == branch)
+    rows = list((await db.execute(
+        select(ReleaseAIEvaluation)
+        .where(*conditions)
+        .order_by(ReleaseAIEvaluation.generated_at.asc())
+        .limit(300)
+    )).scalars().all())
+    return {
+        "workflow_id": workflow_id,
+        "branch": branch,
+        "evaluation_type": evaluation_type,
+        "days": days,
+        "points": [
+            {
+                "id": item.id,
+                "generated_at": item.generated_at.isoformat() if item.generated_at else None,
+                "trust_score": item.trust_score,
+                "trust_level": item.trust_level,
+                "production_ready": item.production_ready,
+                "run_count": item.run_count,
+                "llm_model": item.llm_model,
+                "branch": item.branch,
+            }
+            for item in rows
+        ],
+    }
+
+
 @router.get("/release-management/evaluations/latest")
 async def get_latest_evaluation(
     db: DbSession,

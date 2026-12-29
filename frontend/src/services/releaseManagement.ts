@@ -1670,6 +1670,36 @@ export const deleteDemoSeedEvaluations = async () => {
   return response.data
 }
 
+export interface AIEvaluationTrendPoint {
+  id: number
+  generated_at: string | null
+  trust_score: number | null
+  trust_level: string | null
+  production_ready: boolean
+  run_count: number
+  llm_model: string | null
+  branch: string | null
+}
+
+export const getEvaluationTrend = async (
+  workflowId: number,
+  branch?: string | null,
+  evaluationType = 'trustworthiness',
+  days = 90,
+): Promise<{ points: AIEvaluationTrendPoint[] }> => {
+  const params: Record<string, unknown> = {
+    workflow_id: workflowId,
+    evaluation_type: evaluationType,
+    days,
+  }
+  if (branch) params.branch = branch
+  const response = await api.get<{ points: AIEvaluationTrendPoint[] }>(
+    '/release-management/evaluations/trend',
+    { params },
+  )
+  return response.data
+}
+
 export const exportPdf = async (workflowIds: number[] | null, daysBack = 30) => {
   const params: Record<string, unknown> = { days_back: daysBack }
   if (workflowIds) params.workflow_ids = workflowIds.join(',')
