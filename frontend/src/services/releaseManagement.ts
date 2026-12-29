@@ -1706,9 +1706,14 @@ export const getEvaluationTrend = async (
   return response.data
 }
 
-export const exportPdf = async (workflowIds: number[] | null, daysBack = 30) => {
+export const exportPdf = async (
+  workflowIds: number[] | null,
+  daysBack = 30,
+  branch: string | null = null,
+) => {
   const params: Record<string, unknown> = { days_back: daysBack }
   if (workflowIds) params.workflow_ids = workflowIds.join(',')
+  if (branch) params.branch = branch
   const response = await api.post('/release-management/export/pdf', null, {
     params,
     responseType: 'blob',
@@ -1716,9 +1721,14 @@ export const exportPdf = async (workflowIds: number[] | null, daysBack = 30) => 
   return response.data
 }
 
-export const exportExcel = async (workflowIds: number[] | null, daysBack = 30) => {
+export const exportExcel = async (
+  workflowIds: number[] | null,
+  daysBack = 30,
+  branch: string | null = null,
+) => {
   const params: Record<string, unknown> = { days_back: daysBack }
   if (workflowIds) params.workflow_ids = workflowIds.join(',')
+  if (branch) params.branch = branch
   const response = await api.post('/release-management/export/excel', null, {
     params,
     responseType: 'blob',

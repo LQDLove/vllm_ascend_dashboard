@@ -1864,15 +1864,22 @@ async def _build_evaluation_detail(e) -> dict:
 
 
 async def _load_export_data(
-    db: DbSession, workflow_ids: list[int], limit: int = 100
+    db: DbSession,
+    workflow_ids: list[int],
+    limit: int = 100,
+    branch: str | None = None,
 ) -> tuple[str, dict, list[dict], list[dict]]:
     """Load shared data for PDF/Excel export: (workflow_name, overview, runs, groups)"""
     from release_management.analyzer import ReleaseAnalyzer
 
     svc = ReleaseManagementService(db, _make_github())
-    overview = await svc.get_overview(workflow_ids=workflow_ids, days_back=30)
+    overview = await svc.get_overview(
+        workflow_ids=workflow_ids, days_back=30, branch=branch
+    )
 
-    runs_data = await svc.get_runs(workflow_ids=workflow_ids, page=1, page_size=500)
+    runs_data = await svc.get_runs(
+        workflow_ids=workflow_ids, branch=branch, page=1, page_size=500
+    )
     runs = runs_data.get("runs", [])
 
     wf_result = await db.execute(
@@ -1882,12 +1889,15 @@ async def _load_export_data(
     )
     wf_name = wf_result.scalar_one_or_none() or "构建分析"
 
-    run_records = (await db.execute(
+    run_stmt = (
         select(ReleaseBuildRun)
         .where(ReleaseBuildRun.workflow_id.in_(workflow_ids))
         .order_by(ReleaseBuildRun.created_at_remote.desc())
         .limit(limit)
-    )).scalars().all()
+    )
+    if branch:
+        run_stmt = run_stmt.where(ReleaseBuildRun.branch == branch)
+    run_records = (await db.execute(run_stmt)).scalars().all()
 
     analyzer = ReleaseAnalyzer(db)
     all_groups = []
@@ -1925,6 +1935,7 @@ async def export_excel(
     current_user: CurrentUser,
     workflow_ids: str = Query(None),
     days_back: int = Query(30, ge=1, le=365),
+    branch: str | None = Query(None),
 ):
     from io import BytesIO
 
@@ -1933,7 +1944,9 @@ async def export_excel(
         select(ReleaseWorkflow.id).where(ReleaseWorkflow.enabled)
     )).all()]
 
-    wf_name, overview, runs, all_groups = await _load_export_data(db, ids)
+    wf_name, overview, runs, all_groups = await _load_export_data(
+        db, ids, branch=branch
+    )
 
     rg = ReportGenerator()
     excel_bytes = await rg.generate_excel(**_build_report_kwargs(wf_name, overview, runs, all_groups))
@@ -1951,6 +1964,7 @@ async def export_pdf(
     current_user: CurrentUser,
     days_back: int = Query(30, ge=1, le=365),
     workflow_ids: str | None = Query(None),
+    branch: str | None = Query(None),
 ):
     """导出 PDF 分析报告"""
     from io import BytesIO
@@ -1960,7 +1974,9 @@ async def export_pdf(
         select(ReleaseWorkflow.id).where(ReleaseWorkflow.enabled)
     )).all()]
 
-    wf_name, overview, runs, all_groups = await _load_export_data(db, ids)
+    wf_name, overview, runs, all_groups = await _load_export_data(
+        db, ids, branch=branch
+    )
 
     rg = ReportGenerator()
     pdf_bytes, filename = await rg.generate_pdf(**_build_report_kwargs(wf_name, overview, runs, all_groups))

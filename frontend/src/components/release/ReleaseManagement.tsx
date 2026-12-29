@@ -540,7 +540,11 @@ export default function ReleaseManagement() {
 
   const handleExportExcel = useCallback(async () => {
     try {
-      const blob = await exportExcel(selectedWfId ? [selectedWfId] : null, getEffectiveDaysBack())
+      const blob = await exportExcel(
+        selectedWfId ? [selectedWfId] : null,
+        getEffectiveDaysBack(),
+        selectedBranch,
+      )
       const url = window.URL.createObjectURL(blob)
       const a = document.createElement('a')
       a.href = url
@@ -551,11 +555,15 @@ export default function ReleaseManagement() {
     } catch {
       message.error('导出失败')
     }
-  }, [selectedWfId, getEffectiveDaysBack])
+  }, [selectedWfId, selectedBranch, getEffectiveDaysBack])
 
   const handleExportPdf = useCallback(async () => {
     try {
-      const blob = await exportPdf(selectedWfId ? [selectedWfId] : null, getEffectiveDaysBack())
+      const blob = await exportPdf(
+        selectedWfId ? [selectedWfId] : null,
+        getEffectiveDaysBack(),
+        selectedBranch,
+      )
       const url = window.URL.createObjectURL(blob)
       const a = document.createElement('a')
       a.href = url
@@ -566,7 +574,7 @@ export default function ReleaseManagement() {
     } catch {
       message.error('PDF 导出失败')
     }
-  }, [selectedWfId, getEffectiveDaysBack])
+  }, [selectedWfId, selectedBranch, getEffectiveDaysBack])
 
   // Workflow discovery state
   const [discoverModalOpen, setDiscoverModalOpen] = useState(false)
