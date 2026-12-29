@@ -69,6 +69,13 @@ function scoreTextColor(score: number | null): string {
   return 'var(--status-danger)'
 }
 
+function ratioTextColor(ratio: number | null): string {
+  if (ratio == null) return 'var(--text-tertiary)'
+  if (ratio >= 0.85) return 'var(--status-success)'
+  if (ratio >= 0.6) return 'var(--status-warning)'
+  return 'var(--status-danger)'
+}
+
 function scoreChartColor(score: number | null, p: ChartPalette): string {
   if (score === null) return p.neutral
   if (score >= 80) return p.success
@@ -264,9 +271,13 @@ function GaugeChart({ score, size = 'normal' }: { score: number | null; size?: '
 
 function EvaluationTrendChart({
   points,
+  secondaryPoints = [],
+  secondaryLabel,
   onPointClick,
 }: {
   points: AIEvaluationTrendPoint[]
+  secondaryPoints?: AIEvaluationTrendPoint[]
+  secondaryLabel?: string
   onPointClick?: (point: AIEvaluationTrendPoint) => void
 }) {
   const domRef = useRef<HTMLDivElement | null>(null)
@@ -277,8 +288,15 @@ function EvaluationTrendChart({
     const chart = echarts.init(domRef.current)
     const resize = () => chart.resize()
     window.addEventListener('resize', resize)
-    const labels = points.map((item) =>
-      item.generated_at ? formatTimezone(item.generated_at, 'MM-DD HH:mm') : `#${item.id}`,
+    const keyOf = (item: AIEvaluationTrendPoint) => item.generated_at || `#${item.id}`
+    const primaryMap = new Map(points.map((item) => [keyOf(item), item]))
+    const secondaryMap = new Map(secondaryPoints.map((item) => [keyOf(item), item]))
+    const keys = Array.from(new Set([
+      ...points.map(keyOf),
+      ...secondaryPoints.map(keyOf),
+    ])).sort()
+    const labels = keys.map((key) =>
+      key.startsWith('#') ? key : formatTimezone(key, 'MM-DD HH:mm'),
     )
     chart.setOption({
       tooltip: {
@@ -286,17 +304,22 @@ function EvaluationTrendChart({
         formatter: (params: unknown) => {
           const list = Array.isArray(params) ? params : [params]
           const first = list[0] as { dataIndex?: number; name?: string }
-          const point = points[first?.dataIndex ?? -1]
-          if (!point) return String(first?.name || '')
+          const key = keys[first?.dataIndex ?? -1]
+          const formatPoint = (point: AIEvaluationTrendPoint | undefined) => point
+            ? [
+                `${point.branch ? `${point.branch} ` : ''}评分 ${point.trust_score ?? '—'}`,
+                `等级 ${point.trust_level || '—'} · 可上线 ${point.production_ready ? '是' : '否'}`,
+                `覆盖 ${point.run_count} 次 · 模型 ${point.llm_model || '—'}`,
+              ].join('<br/>')
+            : ''
+          const primary = primaryMap.get(key)
+          const secondary = secondaryMap.get(key)
+          if (!primary && !secondary) return String(first?.name || '')
           return [
-            `${formatTimezone(point.generated_at)}`,
-            `评分：${point.trust_score ?? '—'}`,
-            `等级：${point.trust_level || '—'}`,
-            `可上线：${point.production_ready ? '是' : '否'}`,
-            `覆盖：${point.run_count} 次`,
-            `分支：${point.branch || '未区分分支'}`,
-            `模型：${point.llm_model || '—'}`,
-          ].join('<br/>')
+            `<strong>${primary?.generated_at ? formatTimezone(primary.generated_at) : first?.name || ''}</strong>`,
+            primary ? `<span style="color:${p.brand}">${formatPoint(primary)}</span>` : '',
+            secondary ? `<span style="color:${p.info}">${secondaryLabel || secondary.branch || '对比分支'}：${formatPoint(secondary)}</span>` : '',
+          ].filter(Boolean).join('<br/>')
         },
       },
       grid: { left: 48, right: 24, top: 36, bottom: 36 },
@@ -319,10 +342,13 @@ function EvaluationTrendChart({
         name: '可信度评分',
         smooth: true,
         connectNulls: true,
-        data: points.map((item) => ({
-          value: item.trust_score,
-          itemStyle: { color: scoreChartColor(item.trust_score, p) },
-        })),
+        data: keys.map((key) => {
+          const item = primaryMap.get(key)
+          return {
+            value: item?.trust_score ?? null,
+            itemStyle: { color: scoreChartColor(item?.trust_score ?? null, p) },
+          }
+        }),
         lineStyle: { width: 2, color: p.brand },
         symbolSize: 7,
         markLine: {
@@ -332,12 +358,32 @@ function EvaluationTrendChart({
           label: { formatter: '80 分', fontSize: 10, color: p.textTertiary },
           data: [{ yAxis: 80 }, { yAxis: 60 }],
         },
-      }],
+      }, ...(secondaryPoints.length > 0 ? [{
+        type: 'line',
+        name: secondaryLabel || '对比分支',
+        smooth: true,
+        connectNulls: true,
+        data: keys.map((key) => {
+          const item = secondaryMap.get(key)
+          return {
+            value: item?.trust_score ?? null,
+            itemStyle: { color: scoreChartColor(item?.trust_score ?? null, p) },
+          }
+        }),
+        lineStyle: { width: 2, color: p.info, type: 'dashed' },
+        symbolSize: 6,
+      }] : [])],
+      legend: {
+        show: secondaryPoints.length > 0,
+        top: 0,
+        textStyle: { fontSize: 11, color: p.textSecondary },
+      },
     })
     chart.on('click', (params: unknown) => {
-      const data = params as { dataIndex?: number }
+      const data = params as { dataIndex?: number; seriesIndex?: number }
       if (data.dataIndex == null) return
-      const point = points[data.dataIndex]
+      const key = keys[data.dataIndex]
+      const point = data.seriesIndex === 1 ? secondaryMap.get(key) : primaryMap.get(key)
       if (point) onPointClick?.(point)
     })
     return () => {
@@ -345,7 +391,7 @@ function EvaluationTrendChart({
       chart.off('click')
       chart.dispose()
     }
-  }, [points, p, onPointClick])
+  }, [points, secondaryPoints, secondaryLabel, p, onPointClick])
 
   if (points.length === 0) {
     return (
@@ -726,7 +772,11 @@ function LatestEvaluationPanel({
                   <h3 className="release-inner-section__title">算法评分明细</h3>
                 </div>
                 <Descriptions column={1} size="small" bordered>
-                  {Object.entries(breakdown).map(([key, value]) => (
+                  {Object.entries(breakdown).map(([key, value]) => {
+                    const max = dimensionMax[key] || 100
+                    const ratio = max > 0 ? Math.max(0, Math.min(1, value / max)) : null
+                    const dimensionColor = ratioTextColor(ratio)
+                    return (
                     <Descriptions.Item
                       key={key}
                       label={`${dimensionMap[key] || key}${dimensionMax[key] ? `（满分 ${dimensionMax[key]}）` : ''}`}
@@ -735,7 +785,7 @@ function LatestEvaluationPanel({
                         <Text
                           strong
                           style={{
-                            color: scoreTextColor(value),
+                            color: dimensionColor,
                             fontVariantNumeric: 'tabular-nums',
                             minWidth: 58,
                           }}
@@ -747,13 +797,14 @@ function LatestEvaluationPanel({
                             percent={Math.round(Math.max(0, Math.min(1, value / dimensionMax[key])) * 100)}
                             showInfo={false}
                             size="small"
-                            strokeColor={scoreTextColor(value)}
+                            strokeColor={dimensionColor}
                             style={{ flex: 1, marginBottom: 0 }}
                           />
                         ) : null}
                       </div>
                     </Descriptions.Item>
-                  ))}
+                    )
+                  })}
                   <Descriptions.Item label="总分">
                     <Text strong style={{ color: scoreTextColor(score), fontSize: 16, fontVariantNumeric: 'tabular-nums' }}>
                       {score}
@@ -1562,8 +1613,10 @@ export default function AIEvaluationTab({
   const [dataOverview, setDataOverview] = useState<ThirdPartyModuleOverview | null>(null)
   const [branchOptions, setBranchOptions] = useState<string[]>([])
   const [trendPoints, setTrendPoints] = useState<AIEvaluationTrendPoint[]>([])
+  const [secondaryTrendPoints, setSecondaryTrendPoints] = useState<AIEvaluationTrendPoint[]>([])
   const [trendLoading, setTrendLoading] = useState(false)
   const [trendDays, setTrendDays] = useState(90)
+  const [compareBranch, setCompareBranch] = useState<string | undefined>()
   const [trendDetail, setTrendDetail] = useState<AIEvaluation | null>(null)
   const [trendDetailOpen, setTrendDetailOpen] = useState(false)
   const [trendDetailLoading, setTrendDetailLoading] = useState(false)
@@ -1657,27 +1710,46 @@ export default function AIEvaluationTab({
   const loadTrend = useCallback(async () => {
     if (!aiWorkflowId) {
       setTrendPoints([])
+      setSecondaryTrendPoints([])
       return
     }
     setTrendLoading(true)
     try {
-      const result = await getEvaluationTrend(
-        aiWorkflowId,
-        selectedBranch ?? null,
-        evalType,
-        trendDays,
-      )
-      setTrendPoints(result.points || [])
+      const [primary, secondary] = await Promise.all([
+        getEvaluationTrend(
+          aiWorkflowId,
+          selectedBranch ?? null,
+          evalType,
+          trendDays,
+        ),
+        compareBranch
+          ? getEvaluationTrend(
+            aiWorkflowId,
+            compareBranch,
+            evalType,
+            trendDays,
+          )
+          : Promise.resolve({ points: [] }),
+      ])
+      setTrendPoints(primary.points || [])
+      setSecondaryTrendPoints(secondary.points || [])
     } catch {
       setTrendPoints([])
+      setSecondaryTrendPoints([])
     } finally {
       setTrendLoading(false)
     }
-  }, [aiWorkflowId, selectedBranch, evalType, trendDays])
+  }, [aiWorkflowId, selectedBranch, evalType, trendDays, compareBranch])
 
   useEffect(() => {
     void loadTrend()
   }, [loadTrend, reloadKey])
+
+  useEffect(() => {
+    if (compareBranch && selectedBranch && compareBranch === selectedBranch) {
+      setCompareBranch(undefined)
+    }
+  }, [compareBranch, selectedBranch])
 
   const handleTrendPointClick = useCallback(async (point: AIEvaluationTrendPoint) => {
     setTrendDetailOpen(true)
@@ -1988,6 +2060,23 @@ export default function AIEvaluationTab({
           <div className="ws-section-actions">
             <Select
               size="small"
+              allowClear
+              showSearch
+              placeholder="对比分支（可选）"
+              value={compareBranch}
+              onChange={setCompareBranch}
+              disabled={branchOptions.length === 0}
+              style={{ width: 150 }}
+              options={branchOptions
+                .filter((name) => name !== selectedBranch)
+                .map((name) => ({
+                  value: name,
+                  label: `对比 ${name}`,
+                  disabled: Boolean(selectedBranch) && name === selectedBranch,
+                }))}
+            />
+            <Select
+              size="small"
               value={trendDays}
               onChange={setTrendDays}
               style={{ width: 100 }}
@@ -2009,6 +2098,8 @@ export default function AIEvaluationTab({
           {trendLoading && <RefreshProgress label="正在加载评分趋势" />}
           <EvaluationTrendChart
             points={trendPoints}
+            secondaryPoints={secondaryTrendPoints}
+            secondaryLabel={compareBranch}
             onPointClick={handleTrendChartClick}
           />
         </div>
