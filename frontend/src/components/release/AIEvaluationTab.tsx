@@ -18,6 +18,7 @@ import {
   message,
   Modal,
   Popconfirm,
+  Progress,
   Select,
   Space,
   Table,
@@ -261,7 +262,13 @@ function GaugeChart({ score, size = 'normal' }: { score: number | null; size?: '
 
 /* ===================== 评估触发区 ===================== */
 
-function EvaluationTrendChart({ points }: { points: AIEvaluationTrendPoint[] }) {
+function EvaluationTrendChart({
+  points,
+  onPointClick,
+}: {
+  points: AIEvaluationTrendPoint[]
+  onPointClick?: (point: AIEvaluationTrendPoint) => void
+}) {
   const domRef = useRef<HTMLDivElement | null>(null)
   const p = useChartPalette()
 
@@ -327,11 +334,18 @@ function EvaluationTrendChart({ points }: { points: AIEvaluationTrendPoint[] }) 
         },
       }],
     })
+    chart.on('click', (params: unknown) => {
+      const data = params as { dataIndex?: number }
+      if (data.dataIndex == null) return
+      const point = points[data.dataIndex]
+      if (point) onPointClick?.(point)
+    })
     return () => {
       window.removeEventListener('resize', resize)
+      chart.off('click')
       chart.dispose()
     }
-  }, [points, p])
+  }, [points, p, onPointClick])
 
   if (points.length === 0) {
     return (
@@ -414,9 +428,9 @@ function TriggerFormSelector({
 function parseDataSummary(text: string): Array<{ key: string; value: string }> {
   const items: Array<{ key: string; value: string }> = []
   text.split('\n').forEach((line) => {
-    const idx = line.indexOf(':')
-    if (idx > 0) {
-      items.push({ key: line.slice(0, idx).trim(), value: line.slice(idx + 1).trim() })
+    const match = line.match(/^([^:：]+)[:：](.+)$/)
+    if (match) {
+      items.push({ key: match[1].trim(), value: match[2].trim() })
     }
   })
   return items
@@ -543,6 +557,26 @@ function LatestEvaluationPanel({
   }
 
   const summaryItems = dataSummaryText ? parseDataSummary(dataSummaryText) : []
+  const dimensionStats = Object.entries(breakdown || {}).map(([key, value]) => {
+    const max = dimensionMax[key] || 100
+    const ratio = max > 0 ? Math.max(0, Math.min(1, value / max)) : 0
+    return {
+      key,
+      label: dimensionMap[key] || key,
+      value,
+      max,
+      ratio,
+    }
+  })
+  const strengthLabels = dimensionStats
+    .filter((item) => item.ratio >= 0.8)
+    .map((item) => item.label)
+  const weakLabels = dimensionStats
+    .filter((item) => item.ratio < 0.6)
+    .sort((a, b) => a.ratio - b.ratio)
+    .map((item) => item.label)
+  const topRisk = ev.risk_factors?.[0]
+  const topRecommendation = ev.recommendations?.[0]
   const insightCount = [
     ev.findings?.length > 0,
     ev.risk_factors?.length > 0,
@@ -651,6 +685,33 @@ function LatestEvaluationPanel({
                 {ev.executive_summary}
               </Paragraph>
             )}
+            {(strengthLabels.length > 0
+              || weakLabels.length > 0
+              || topRisk
+              || topRecommendation) && (
+              <div style={{ marginTop: 12 }}>
+                <Text strong style={{ fontSize: 12, display: 'block', marginBottom: 6 }}>
+                  结论要点
+                </Text>
+                <Space wrap size={[8, 8]}>
+                  {strengthLabels.length > 0 && (
+                    <Tag color="success">优势维度：{strengthLabels.join('、')}</Tag>
+                  )}
+                  {weakLabels.length > 0 && (
+                    <Tag color="warning">需关注维度：{weakLabels.join('、')}</Tag>
+                  )}
+                  {topRisk && (
+                    <Tag color="error">首要风险：{topRisk.name}</Tag>
+                  )}
+                  {topRecommendation && (
+                    <Tag color="blue">
+                      首要建议：{topRecommendation.priority ? `[${topRecommendation.priority}] ` : ''}
+                      {topRecommendation.title}
+                    </Tag>
+                  )}
+                </Space>
+              </div>
+            )}
           </div>
         </div>
       </section>
@@ -670,9 +731,27 @@ function LatestEvaluationPanel({
                       key={key}
                       label={`${dimensionMap[key] || key}${dimensionMax[key] ? `（满分 ${dimensionMax[key]}）` : ''}`}
                     >
-                      <Text strong style={{ color: scoreTextColor(value), fontVariantNumeric: 'tabular-nums' }}>
-                        {dimensionMax[key] ? `${value} / ${dimensionMax[key]}` : value}
-                      </Text>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <Text
+                          strong
+                          style={{
+                            color: scoreTextColor(value),
+                            fontVariantNumeric: 'tabular-nums',
+                            minWidth: 58,
+                          }}
+                        >
+                          {dimensionMax[key] ? `${value} / ${dimensionMax[key]}` : value}
+                        </Text>
+                        {dimensionMax[key] ? (
+                          <Progress
+                            percent={Math.round(Math.max(0, Math.min(1, value / dimensionMax[key])) * 100)}
+                            showInfo={false}
+                            size="small"
+                            strokeColor={scoreTextColor(value)}
+                            style={{ flex: 1, marginBottom: 0 }}
+                          />
+                        ) : null}
+                      </div>
                     </Descriptions.Item>
                   ))}
                   <Descriptions.Item label="总分">
@@ -717,7 +796,7 @@ function LatestEvaluationPanel({
               {ev.findings?.length > 0 && (
                 <div className={paneClass}>
                   <div className="release-inner-section__header">
-                    <h3 className="release-inner-section__title">核心发现</h3>
+                    <h3 className="release-inner-section__title">核心发现（{ev.findings.length}）</h3>
                   </div>
                   {ev.findings.map((f) => (
                     <div key={f.id} className="release-hairline-row">
@@ -741,7 +820,7 @@ function LatestEvaluationPanel({
               {ev.risk_factors?.length > 0 && (
                 <div className={paneClass}>
                   <div className="release-inner-section__header">
-                    <h3 className="release-inner-section__title">风险因子</h3>
+                    <h3 className="release-inner-section__title">风险因子（{ev.risk_factors.length}）</h3>
                   </div>
                   {ev.risk_factors.map((r, i) => (
                     <div key={i} className="release-hairline-row">
@@ -758,7 +837,7 @@ function LatestEvaluationPanel({
               {ev.recommendations?.length > 0 && (
                 <div className={paneClass}>
                   <div className="release-inner-section__header">
-                    <h3 className="release-inner-section__title">改进建议</h3>
+                    <h3 className="release-inner-section__title">改进建议（{ev.recommendations.length}）</h3>
                   </div>
                   {ev.recommendations.map((r, i) => (
                     <div key={i} className="release-hairline-row">
@@ -784,7 +863,7 @@ function LatestEvaluationPanel({
           {ev.data_quality_issues?.length > 0 && (
             <div className={insightCount > 0 ? 'release-split-footer' : paneClass}>
               <div className="release-inner-section__header">
-                <h3 className="release-inner-section__title">数据质量问题</h3>
+                <h3 className="release-inner-section__title">数据质量问题（{ev.data_quality_issues.length}）</h3>
               </div>
               <Space wrap>
                 {ev.data_quality_issues.map((issue, i) => (
@@ -1485,6 +1564,9 @@ export default function AIEvaluationTab({
   const [trendPoints, setTrendPoints] = useState<AIEvaluationTrendPoint[]>([])
   const [trendLoading, setTrendLoading] = useState(false)
   const [trendDays, setTrendDays] = useState(90)
+  const [trendDetail, setTrendDetail] = useState<AIEvaluation | null>(null)
+  const [trendDetailOpen, setTrendDetailOpen] = useState(false)
+  const [trendDetailLoading, setTrendDetailLoading] = useState(false)
   const [reloadKey, setReloadKey] = useState(0)
   const [triggerLoading, setTriggerLoading] = useState(false)
   const [pendingTask, setPendingTask] = useState<PendingEvaluationTask | null>(null)
@@ -1596,6 +1678,24 @@ export default function AIEvaluationTab({
   useEffect(() => {
     void loadTrend()
   }, [loadTrend, reloadKey])
+
+  const handleTrendPointClick = useCallback(async (point: AIEvaluationTrendPoint) => {
+    setTrendDetailOpen(true)
+    setTrendDetail(null)
+    setTrendDetailLoading(true)
+    try {
+      setTrendDetail(await getEvaluationDetail(point.id))
+    } catch {
+      setTrendDetailOpen(false)
+      message.error('加载评估详情失败')
+    } finally {
+      setTrendDetailLoading(false)
+    }
+  }, [])
+
+  const handleTrendChartClick = useCallback((point: AIEvaluationTrendPoint) => {
+    void handleTrendPointClick(point)
+  }, [handleTrendPointClick])
 
   // Poll cleanly while an async evaluation is running; pause when tab hidden, stop on completion/unmount.
   useEffect(() => {
@@ -1907,7 +2007,10 @@ export default function AIEvaluationTab({
         </div>
         <div className="ws-section-body" style={{ position: 'relative' }}>
           {trendLoading && <RefreshProgress label="正在加载评分趋势" />}
-          <EvaluationTrendChart points={trendPoints} />
+          <EvaluationTrendChart
+            points={trendPoints}
+            onPointClick={handleTrendChartClick}
+          />
         </div>
       </section>
 
@@ -1932,6 +2035,22 @@ export default function AIEvaluationTab({
         loading={latestLoading}
         workflows={workflows}
       />
+
+      <Drawer
+        title="评估报告详情"
+        className="release-eval-drawer"
+        open={trendDetailOpen}
+        onClose={() => setTrendDetailOpen(false)}
+        width="min(1320px, calc(100vw - 32px))"
+      >
+        <LatestEvaluationPanel
+          evaluation={trendDetail}
+          reloadKey={0}
+          loading={trendDetailLoading}
+          workflows={workflows}
+          compact
+        />
+      </Drawer>
 
       {/* History Table */}
       <HistoryTable
