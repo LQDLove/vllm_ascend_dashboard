@@ -4,7 +4,11 @@ from typing import Any
 
 import pytest
 
-from failure_analysis.dsh.analyzer import CIStructuredAnalysis, build_storage_payload, parse_ci_dsh_output
+from failure_analysis.dsh.analyzer import (
+    CIStructuredAnalysis,
+    build_storage_payload,
+    parse_ci_dsh_output,
+)
 from failure_analysis.dsh.runtime import CIAnalysisContext
 
 REPO = "vllm-project/vllm-ascend"
@@ -24,19 +28,19 @@ def _context(*, baseline: bool = True) -> CIAnalysisContext:
         if target == "success" and not baseline:
             continue
         ctx.receipts.extend([
-            dict(operation="get_ci_job_context", job_id=job, target=target, repository=REPO,
-                 head_sha=sha, conclusion=conclusion, head_branch="main"),
-            dict(operation="search_ci_job_log", job_id=job, target=target, passed=target == "success", has_lines=True),
+            {"operation": "get_ci_job_context", "job_id": job, "target": target, "repository": REPO,
+                 "head_sha": sha, "conclusion": conclusion, "head_branch": "main"},
+            {"operation": "search_ci_job_log", "job_id": job, "target": target, "passed": target == "success", "has_lines": True},
         ])
     if baseline:
-        ctx.receipts.append(dict(
-            operation="compare", repository=REPO, base=GOOD, ref=BAD, page=1, status="ahead",
-            total_commits=68, complete=True, has_more=False, pr_numbers=[27832],
-            shas=[f"{n:040x}" for n in range(67)] + [BAD],
-        ))
+        ctx.receipts.append({
+            "operation": "compare", "repository": REPO, "base": GOOD, "ref": BAD, "page": 1, "status": "ahead",
+            "total_commits": 68, "complete": True, "has_more": False, "pr_numbers": [27832],
+            "shas": [f"{n:040x}" for n in range(67)] + [BAD],
+        })
     ctx.receipts.extend([
-        dict(operation="pr_files", repository=REPO, ref="27832", files=[PATH], has_patch=True),
-        dict(operation="file", repository=REPO, ref=BAD, path=PATH, has_content=True),
+        {"operation": "pr_files", "repository": REPO, "ref": "27832", "files": [PATH], "has_patch": True},
+        {"operation": "file", "repository": REPO, "ref": BAD, "path": PATH, "has_content": True},
     ])
     return ctx
 
@@ -143,7 +147,7 @@ def test_unverified_baseline_and_pr_do_not_leak_into_the_conclusion() -> None:
 def test_no_baseline_still_allows_direct_evidence_but_not_head_alone() -> None:
     ctx = _context(baseline=False)
     assert _report(_result(), ctx)["classification"]["pr_verdict"] == "inconclusive"
-    ctx.receipts.append(dict(operation="associated_prs", repository=REPO, ref=BAD, pr_numbers=[27832]))
+    ctx.receipts.append({"operation": "associated_prs", "repository": REPO, "ref": BAD, "pr_numbers": [27832]})
     report = _report(_result(), ctx)
     assert report["classification"]["culprit_pr_url"] == PR
     assert not report["localization"]["comparisons"]
