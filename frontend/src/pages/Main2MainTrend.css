@@ -1,0 +1,82 @@
+.m2m-trend {
+  --m2m-blue: #63a1fc;
+  --m2m-gold: #ebb431;
+  --m2m-red: #c31d20;
+  container: m2m-trend / inline-size;
+  min-width: 0;
+  color: var(--m2m-ink);
+  font-size: 12px;
+}
+
+.m2m-trend-line,
+.m2m-trend-legend,
+.m2m-trend-legend span,
+.m2m-trend-guides,
+.m2m-trend-guides label,
+.m2m-trend-links {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.m2m-trend-line { justify-content: space-between; }
+.m2m-trend h3 { font-size: 15px; line-height: 1.4; font-weight: 650; margin: 0; color: inherit; }
+.m2m-trend-legend { gap: 14px; }
+.m2m-trend-legend span::before {
+  content: '';
+  width: 24px;
+  height: 5px;
+  background: linear-gradient(var(--m2m-blue) 50%, var(--m2m-gold) 50%);
+}
+.m2m-trend-legend span + span::before { height: 3px; background: var(--m2m-red); }
+.m2m-trend-guides { margin: 11px 0 3px; gap: 5px 16px; color: var(--m2m-sub); }
+.m2m-trend-guides label { gap: 5px; cursor: pointer; white-space: nowrap; }
+.m2m-trend-guides input { width: 14px; height: 14px; margin: 0; accent-color: var(--m2m-primary); cursor: pointer; }
+.m2m-trend-guides i { width: 16px; border-top: 2px dashed; }
+.m2m-trend-plot { position: relative; margin-top: 5px; }
+.m2m-trend-plot svg { display: block; overflow: visible; touch-action: pan-y; }
+.m2m-trend-plot svg a:focus-visible circle { stroke: var(--m2m-ink); stroke-width: 2px; }
+.m2m-trend-empty { display: grid; min-height: 94px; place-items: center; color: var(--m2m-sub); }
+.m2m-trend-tip {
+  position: absolute;
+  z-index: 5;
+  box-sizing: border-box;
+  width: min(272px, 100%);
+  padding: 10px 12px;
+  border: 1px solid var(--m2m-edge);
+  border-radius: 9px;
+  background: var(--m2m-paper);
+  box-shadow: 0 5px 22px color-mix(in srgb, var(--m2m-ink) 14%, transparent);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.m2m-trend-tip b { font-size: 13px; }
+.m2m-trend-tip > div { margin-top: 4px; }
+.m2m-trend-tip .m2m-trend-links { border-top: 1px solid var(--m2m-edge); margin-top: 6px; padding-top: 6px; gap: 4px 12px; }
+.m2m-trend-tip .m2m-trend-line { gap: 2px 7px; }
+.m2m-trend-foot { padding-top: 3px; color: var(--m2m-sub); }
+.m2m-trend-foot button {
+  color: var(--m2m-primary);
+  padding: 1px 4px;
+  min-height: 25px;
+  font: inherit;
+  font-weight: 550;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.m2m-trend-foot button:hover { text-decoration: underline; }
+.m2m-trend-touch { display: none; }
+
+@container m2m-trend (max-width: 464px) {
+  .m2m-trend-guides { gap: 6px 10px; }
+  .m2m-trend-guides > span, .m2m-trend-guides i { display: none; }
+  .m2m-trend-tip { position: static; width: 100%; margin-top: 6px; box-shadow: none; }
+}
+
+@media (pointer: coarse) {
+  .m2m-trend-guides label, .m2m-trend-foot button { min-height: 44px; }
+  .m2m-trend-click { display: none; }
+  .m2m-trend-touch { display: inline; }
+}

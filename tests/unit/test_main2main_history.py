@@ -5,7 +5,12 @@ from pathlib import Path
 
 import pytest
 
-from project_dashboard.main2main_history import BaselineChange, scan_history
+from project_dashboard.main2main_history import (
+    BaselineChange,
+    local_commits,
+    scan_history,
+    subject_pr,
+)
 
 COMMIT = ".github/vllm-main-verified.commit"
 TAG = ".github/vllm-release-tag.commit"
@@ -110,3 +115,21 @@ def test_partial_mirror_requires_explicit_fetch(tmp_path: Path) -> None:
     expected = [BaselineChange("commit", sha, A, B, 14)]
     assert scan_history(mirror, allow_lazy_fetch=True) == expected
     assert scan_history(mirror) == expected
+
+
+def test_local_commits_peels_tags_and_skips_missing_objects(tmp_path: Path) -> None:
+    git(tmp_path, "init", "-qb", "main")
+    first = record(tmp_path, "Add parser (#123)\n\nCloses #321", {COMMIT: A})
+    git(tmp_path, "tag", "-a", "v0.34.0", "-m", "Release notes (#999)")
+    second = record(tmp_path, "Backport #421", {COMMIT: B})
+    git(tmp_path, "tag", "v0.35.0")
+    refs = {first[:12], "v0.34.0", "v0.35.0", "v0.36.0", C}
+    metadata = local_commits(tmp_path, refs)
+    assert metadata == {
+        first[:12]: {"sha": first, "title": "Add parser (#123)"},
+        "v0.34.0": {"sha": first, "title": "Add parser (#123)"},
+        "v0.35.0": {"sha": second, "title": "Backport #421"},
+    }
+    assert subject_pr(metadata["v0.34.0"]["title"]) == 123
+    assert subject_pr(metadata["v0.35.0"]["title"]) is None
+    assert subject_pr("Merge pull request #456 from dev/branch") == 456

@@ -4,6 +4,7 @@ import ast
 import io
 import re
 import subprocess
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -19,6 +20,11 @@ VALID_REF = {
     "tag": re.compile(r"v?\d+\.\d+\.\d+(?:[.-]?(?:rc|alpha|beta|a|b|post|dev)\d+)?"),
 }
 _PR = re.compile(r"^Merge pull request #(\d+)\b|\(#(\d+)\)$")
+
+
+def subject_pr(subject: str) -> int | None:
+    match = _PR.search(subject)
+    return int(match[1] or match[2]) if match else None
 
 
 @dataclass(frozen=True)
@@ -61,7 +67,9 @@ def _git(
     ).stdout
 
 
-def _blobs(repo: Path, ids: list[str], allow_lazy_fetch: bool) -> dict[str, str]:
+def _batch(
+    repo: Path, ids: list[str], allow_lazy_fetch: bool = False
+) -> Iterator[tuple[str, str | None, bytes]]:
     raw = _git(
         repo,
         "cat-file",
@@ -70,14 +78,38 @@ def _blobs(repo: Path, ids: list[str], allow_lazy_fetch: bool) -> dict[str, str]
         allow_lazy_fetch=allow_lazy_fetch,
     )
     stream = io.BytesIO(raw)
-    contents = {}
     for oid in ids:
         header = stream.readline().split()
-        if header[-1] == b"missing":
-            raise RuntimeError(f"Missing baseline blob {oid} in local mirror")
-        contents[oid] = stream.read(int(header[-1])).decode("utf-8-sig")
+        if header[-1] in (b"missing", b"ambiguous"):
+            yield oid, None, b""
+            continue
+        yield oid, header[0].decode(), stream.read(int(header[-1]))
         stream.read(1)  # cat-file appends a newline after each blob.
+
+
+def _blobs(repo: Path, ids: list[str], allow_lazy_fetch: bool) -> dict[str, str]:
+    contents = {}
+    for oid, sha, content in _batch(repo, ids, allow_lazy_fetch):
+        if not sha:
+            raise RuntimeError(f"Missing baseline blob {oid} in local mirror")
+        contents[oid] = content.decode("utf-8-sig")
     return contents
+
+
+def local_commits(repo: Path, refs: set[str]) -> dict[str, dict[str, str]]:
+    """Resolve existing objects in one offline read, peeling annotated tags to commits."""
+    revisions = {}
+    for ref in refs:
+        if VALID_REF["tag"].fullmatch(ref):
+            revisions[f"refs/tags/{ref}^{{commit}}"] = ref
+        elif VALID_REF["commit"].fullmatch(ref):
+            revisions[f"{ref}^{{commit}}"] = ref
+    result = {}
+    for revision, sha, content in _batch(repo, list(revisions)):
+        if sha:
+            subject = content.partition(b"\n\n")[2].strip().partition(b"\n")[0]
+            result[revisions[revision]] = {"sha": sha, "title": subject.decode(errors="replace")}
+    return result
 
 
 def scan_history(
@@ -134,8 +166,6 @@ def scan_history(
         for kind, pattern in VALID_REF.items():
             before, after = previous.get(kind, ""), current.get(kind, "")
             if before != after and pattern.fullmatch(before) and pattern.fullmatch(after):
-                match = _PR.search(subject)
-                pr = int(match[1] or match[2]) if match else None
-                changes.append(BaselineChange(kind, sha, before, after, pr))
+                changes.append(BaselineChange(kind, sha, before, after, subject_pr(subject)))
         previous = current
     return changes

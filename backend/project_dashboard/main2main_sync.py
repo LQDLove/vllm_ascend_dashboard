@@ -1,24 +1,52 @@
 """Collect merged changes to the two vLLM pins. No open-PR search is needed."""
 
 import asyncio
+import logging
 import re
+import subprocess
 from datetime import UTC, datetime, timedelta
 from urllib.parse import quote
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from infrastructure.clients.github_cache import get_github_cache
+from infrastructure.clients.github_cache import get_github_cache, get_vllm_cache
 from infrastructure.clients.github_client import GitHubAPIError, GitHubClient
 from infrastructure.persistence.models import Main2MainUpgrade, ProjectDashboardConfig
 from project_dashboard.main2main import SNAPSHOT_KEY, get_snapshot, iso_time
-from project_dashboard.main2main_history import PINS, VALID_REF, BaselineChange, scan_history
+from project_dashboard.main2main_history import (
+    PINS,
+    VALID_REF,
+    BaselineChange,
+    local_commits,
+    scan_history,
+)
 
+logger = logging.getLogger(__name__)
 UPSTREAM = "/repos/vllm-project/vllm"
 
 
 def _utc(value: str) -> datetime:
     return datetime.fromisoformat(value).astimezone(UTC).replace(tzinfo=None)
+
+
+def _mirror_metadata(refs: set[str], *, upstream: bool) -> dict[str, dict[str, str]]:
+    if not refs:
+        return {}
+    name = "vllm" if upstream else "vllm-ascend"
+    try:
+        cache = get_vllm_cache() if upstream else get_github_cache()
+        repo = cache.mirror.mirror_dir if cache.mirror else cache.cache_dir
+        if not (repo / "HEAD").is_file() and not (repo / ".git").exists():
+            logger.info("No local %s mirror for optional upgrade metadata", name)
+            return {}
+        found = local_commits(repo, refs)
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.warning("Cannot read optional %s commit metadata: %s", name, type(exc).__name__)
+        return {}
+    if len(found) < len(refs):
+        logger.info("Resolved %d/%d local %s upgrade targets", len(found), len(refs), name)
+    return found
 
 
 class UpgradeCollector:
@@ -28,6 +56,8 @@ class UpgradeCollector:
         self.repo = f"/repos/{github.owner}/{github.repo}"
         self.times: dict[tuple[str, str], datetime | None] = {}
         self.known: dict[tuple[str, str], Main2MainUpgrade] = {}
+        self.pr_titles: dict[str, str] = {}
+        self.upstream: dict[str, dict[str, str]] = {}
 
     async def upstream_time(self, kind: str, ref: str) -> datetime | None:
         key = (kind, ref)
@@ -41,6 +71,11 @@ class UpgradeCollector:
                     raise
                 self.times[key] = None
             else:
+                if kind == "commit" and data.get("sha") and data["commit"].get("message"):
+                    self.upstream[ref] = {
+                        "sha": data["sha"],
+                        "title": data["commit"]["message"].partition("\n")[0].strip(),
+                    }
                 date = (
                     data.get("published_at")
                     if kind == "tag"
@@ -72,6 +107,8 @@ class UpgradeCollector:
                     pr = candidate
             if pr is None:
                 return
+            if pr.get("title"):
+                self.pr_titles[change.sha] = pr["title"]
             row = Main2MainUpgrade(
                 kind=change.kind,
                 merge_sha=change.sha,
@@ -179,6 +216,8 @@ class UpgradeCollector:
             snapshot = ProjectDashboardConfig(config_key=SNAPSHOT_KEY, config_value={})
             self.db.add(snapshot)
         state = dict(snapshot.config_value)
+        self.pr_titles.update(state.get("pr_titles", {}))
+        self.upstream.update(state.get("upstream", {}))
         for row in await self.db.scalars(select(Main2MainUpgrade)):
             self.known[row.kind, row.merge_sha] = row
             if row.from_time:
@@ -195,7 +234,11 @@ class UpgradeCollector:
             old = state.get("tracks", {}).get(kind, {})
             tracks[kind] = await self.track(kind, head["sha"], old, now)
         state.update(tracks=tracks, synced_at=iso_time(now), sync_failed=False)
-        snapshot.config_value = dict(state)
+        snapshot.config_value = {
+            **state,
+            "pr_titles": self.pr_titles.copy(),
+            "upstream": self.upstream.copy(),
+        }
         await self.db.commit()
 
         # The first API page has only the latest change. A stale mirror branch
@@ -220,7 +263,22 @@ class UpgradeCollector:
             await self.record(change)
             if index % 25 == 0:
                 await self.db.commit()
-        snapshot.config_value = {**state, "reconciled_at": iso_time(now)}
+        # Older snapshots have no titles. Never fetch missing objects just for tooltips.
+        missing = {row.merge_sha for row in self.known.values()} - self.pr_titles.keys()
+        merges = await asyncio.to_thread(_mirror_metadata, missing, upstream=False)
+        for row in self.known.values():
+            if row.merge_sha in merges:
+                title = merges[row.merge_sha]["title"].removesuffix(f" (#{row.pr_number})")
+                if title:
+                    self.pr_titles[row.merge_sha] = title
+        targets = {row.to_ref for row in self.known.values()} - self.upstream.keys()
+        self.upstream.update(await asyncio.to_thread(_mirror_metadata, targets, upstream=True))
+        snapshot.config_value = {
+            **state,
+            "pr_titles": self.pr_titles,
+            "upstream": self.upstream,
+            "reconciled_at": iso_time(now),
+        }
         await self.db.commit()
 
 
