@@ -11,7 +11,6 @@ import type { Dayjs } from 'dayjs'
 import CIDateRefreshBar from '../components/CIDateRefreshBar'
 import {
   ALL_TABLE_COLUMN_KEYS,
-  PROBLEM_CATEGORIES,
   TABLE_COLUMN_OPTIONS,
   type FailureTrackingFilters,
 } from './dailyFailureHelpers'
@@ -34,6 +33,7 @@ export function DailyFailureFilterBar({
   filterCollapsed,
   setFilterCollapsed,
   filterFieldOptions,
+  problemCategoryOptions,
   applyFilters,
 }: {
   dateRange: [Dayjs | null, Dayjs | null] | null
@@ -46,6 +46,7 @@ export function DailyFailureFilterBar({
   filterCollapsed: boolean
   setFilterCollapsed: (collapsed: boolean) => void
   filterFieldOptions: DailyFailureFilterOptions
+  problemCategoryOptions: Array<{ label: string; value: string }>
   applyFilters: (values: FailureTrackingFilters, options?: { forceRefetch?: boolean }) => void
 }) {
   const filterDebounceRef = useRef<number | null>(null)
@@ -245,10 +246,7 @@ export function DailyFailureFilterBar({
           name="problemCategories"
           label="实际问题分类"
           mode="multiple"
-          options={[
-            ...PROBLEM_CATEGORIES.map((category) => ({ label: category, value: category })),
-            { label: '未分类', value: '__unset__' },
-          ]}
+          options={problemCategoryOptions}
           fieldProps={{ maxTagCount: 'responsive', allowClear: true }}
         />
       </QueryFilter>

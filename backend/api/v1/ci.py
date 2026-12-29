@@ -52,6 +52,9 @@ from contracts.schemas import (
     DailyFailureJob,
     DailyFailureListResponse,
     DailyFailurePageResponse,
+    DailyFailureProblemCategoriesResponse,
+    DailyFailureProblemCategoriesUpdateRequest,
+    DailyFailureProblemCategoryItem,
     DailyFailureRestoreRequest,
     DailyFailureStats,
     DailyFailureUpdateRequest,
@@ -99,6 +102,7 @@ from infrastructure.persistence.models import (
     JobLogSummary,
     ModelFoMaster,
     NightlyTestCase,
+    ProjectDashboardConfig,
     WorkflowConfig,
 )
 from infrastructure.persistence.run_attempts import (
@@ -5220,6 +5224,7 @@ def _serialize_daily_failures_csv(records: list[DailyFailureRecord]) -> bytes:
     writer.writerow([
         "日期", "来源分支", "Workflow", "运行结果", "Job", "用例名称",
         "硬件", "责任人", "模型FO", "责任组PL", "测试模型", "部署类型", "是否为CI问题", "问题分类",
+        "问题描述", "DTS单", "引入PR", "修复PR",
         "关联PR", "处理状态", "备注", "处理时间(北京时间)", "闭环时间(北京时间)",
         "开始时间(北京时间)", "结束时间(北京时间)", "耗时(秒)", "Run ID", "Job ID", "GitHub链接",
         "最后更新人", "状态更新时间",
@@ -5229,6 +5234,7 @@ def _serialize_daily_failures_csv(records: list[DailyFailureRecord]) -> bytes:
             "是" if record.is_ci_issue is True
             else ("否" if record.is_ci_issue is False else "")
         )
+        effective_fixed_pr = getattr(record, "fixed_pr", None) or record.related_pr or ""
         writer.writerow(map(_safe_daily_failure_csv_cell, [
             str(record.report_date),
             record.source_branch or "",
@@ -5246,6 +5252,10 @@ def _serialize_daily_failures_csv(records: list[DailyFailureRecord]) -> bytes:
             record.deployment_type or "",
             ci_issue_label,
             record.problem_category or "",
+            getattr(record, "problem_description", None) or "",
+            getattr(record, "dts_ticket", None) or "",
+            getattr(record, "introduced_pr", None) or "",
+            effective_fixed_pr,
             record.related_pr or "",
             record.processing_status or "未处理",
             record.notes or "",
@@ -5463,7 +5473,11 @@ def _serialize_daily_failure_job(
         closure_time=rec.closure_time,
         processing_status=rec.processing_status or "未处理",
         problem_category=rec.problem_category,
+        problem_description=getattr(rec, "problem_description", None),
         is_ci_issue=getattr(rec, "is_ci_issue", None),
+        dts_ticket=getattr(rec, "dts_ticket", None),
+        introduced_pr=getattr(rec, "introduced_pr", None),
+        fixed_pr=getattr(rec, "fixed_pr", None) or rec.related_pr,
         related_pr=rec.related_pr,
         notes=rec.notes,
         updated_by=rec.updated_by,
@@ -5491,7 +5505,238 @@ def _split_problem_categories(raw: str | None) -> list[str]:
 
 def _normalize_problem_categories_str(raw: str | None) -> str | None:
     cats = _split_problem_categories(raw)
-    return ",".join(cats) if cats else None
+    if not cats:
+        return None
+    joined = ",".join(cats)
+    if len(joined) > 255:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="实际问题分类总长度不能超过 255 个字符",
+        )
+    return joined
+
+
+DAILY_FAILURE_PROBLEM_CATEGORIES_CONFIG_KEY = "daily_failure_problem_categories"
+DEFAULT_DAILY_FAILURE_PROBLEM_CATEGORIES: tuple[dict[str, Any], ...] = (
+    {"name": "代码问题", "color": "blue", "enabled": True},
+    {"name": "版本配套问题", "color": "purple", "enabled": True},
+    {"name": "环境问题", "color": "orange", "enabled": True},
+    {"name": "用例问题", "color": "cyan", "enabled": True},
+    {"name": "workflow执行问题", "color": "magenta", "enabled": True},
+    {"name": "未能分类", "color": "default", "enabled": True},
+)
+ALLOWED_PROBLEM_CATEGORY_COLORS: frozenset[str] = frozenset({
+    "blue",
+    "purple",
+    "orange",
+    "cyan",
+    "magenta",
+    "green",
+    "red",
+    "geekblue",
+    "gold",
+    "volcano",
+    "lime",
+    "default",
+})
+_HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+_CATEGORY_SEPARATOR_RE = re.compile(r"[,，;；]")
+
+
+def _sanitize_problem_category_color(color: str | None) -> str:
+    cleaned = (color or "").strip()
+    if cleaned in ALLOWED_PROBLEM_CATEGORY_COLORS or _HEX_COLOR_RE.fullmatch(cleaned):
+        return cleaned
+    return "default"
+
+
+def _validate_problem_category_items(
+    raw_items: list[DailyFailureProblemCategoryItem],
+) -> list[DailyFailureProblemCategoryItem]:
+    normalized: list[DailyFailureProblemCategoryItem] = []
+    seen: set[str] = set()
+    for item in raw_items:
+        name = item.name.strip()
+        if not name:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="分类名称不能为空",
+            )
+        if name == "__unset__":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="分类名称不能使用系统保留值",
+            )
+        if _CATEGORY_SEPARATOR_RE.search(name):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"分类名称「{name}」不能包含逗号或分号",
+            )
+        if name in seen:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"分类名称「{name}」重复",
+            )
+        seen.add(name)
+        normalized.append(
+            DailyFailureProblemCategoryItem(
+                name=name,
+                color=_sanitize_problem_category_color(item.color),
+                enabled=bool(item.enabled),
+            )
+        )
+    return normalized
+
+
+async def _load_daily_failure_problem_categories(
+    db: AsyncSession,
+) -> DailyFailureProblemCategoriesResponse:
+    row = (
+        await db.execute(
+            select(ProjectDashboardConfig).where(
+                ProjectDashboardConfig.config_key == DAILY_FAILURE_PROBLEM_CATEGORIES_CONFIG_KEY
+            )
+        )
+    ).scalar_one_or_none()
+    if row is not None and isinstance(row.config_value, dict):
+        raw_list = row.config_value.get("items")
+        if isinstance(raw_list, list):
+            parsed: list[DailyFailureProblemCategoryItem] = []
+            seen: set[str] = set()
+            for entry in raw_list:
+                if not isinstance(entry, dict):
+                    continue
+                name = str(entry.get("name") or "").strip()
+                if not name or name == "__unset__" or _CATEGORY_SEPARATOR_RE.search(name) or name in seen:
+                    continue
+                seen.add(name)
+                parsed.append(
+                    DailyFailureProblemCategoryItem(
+                        name=name[:40],
+                        color=_sanitize_problem_category_color(str(entry.get("color") or "default")),
+                        enabled=bool(entry.get("enabled", True)),
+                    )
+                )
+            return DailyFailureProblemCategoriesResponse(
+                items=parsed,
+                updated_at=getattr(row, "updated_at", None),
+            )
+    return DailyFailureProblemCategoriesResponse(
+        items=[DailyFailureProblemCategoryItem(**item) for item in DEFAULT_DAILY_FAILURE_PROBLEM_CATEGORIES],
+        updated_at=None,
+    )
+
+
+@router.get(
+    "/daily-failures/problem-categories",
+    response_model=DailyFailureProblemCategoriesResponse,
+    summary="获取实际问题分类配置",
+)
+async def get_daily_failure_problem_categories(db: DbSession):
+    """获取每日失败追踪「实际问题分类」可自定义标签列表与启用状态。"""
+    return await _load_daily_failure_problem_categories(db)
+
+
+@router.put(
+    "/daily-failures/problem-categories",
+    response_model=DailyFailureProblemCategoriesResponse,
+    summary="更新实际问题分类配置",
+)
+async def update_daily_failure_problem_categories(
+    payload: DailyFailureProblemCategoriesUpdateRequest,
+    current_user: CurrentUser,
+    db: DbSession,
+):
+    """保存每日失败追踪「实际问题分类」自定义标签列表、颜色、顺序与启用状态。"""
+    normalized = _validate_problem_category_items(payload.items)
+    now = datetime.now(UTC)
+    row = (
+        await db.execute(
+            select(ProjectDashboardConfig).where(
+                ProjectDashboardConfig.config_key == DAILY_FAILURE_PROBLEM_CATEGORIES_CONFIG_KEY
+            )
+        )
+    ).scalar_one_or_none()
+    config_payload = {
+        "items": [item.model_dump() for item in normalized],
+        "updated_by": current_user.username,
+    }
+    if row is None:
+        row = ProjectDashboardConfig(
+            config_key=DAILY_FAILURE_PROBLEM_CATEGORIES_CONFIG_KEY,
+            config_value=config_payload,
+            description="每日失败追踪 - 实际问题分类自定义标签与启用配置",
+            updated_at=now,
+        )
+        db.add(row)
+    else:
+        row.config_value = config_payload
+        row.updated_at = now
+    await db.commit()
+    await db.refresh(row)
+    return DailyFailureProblemCategoriesResponse(
+        items=normalized,
+        updated_at=getattr(row, "updated_at", now),
+    )
+
+
+_PR_URL_NUMBER_RE = re.compile(r"/pull/(\d+)(?:\b|[/?#])")
+
+
+def _normalize_optional_text(value: str | None) -> str | None:
+    if value is None:
+        return None
+    trimmed = value.strip()
+    return trimmed or None
+
+
+def _compact_related_pr(value: str | None) -> str | None:
+    normalized = _normalize_optional_text(value)
+    if normalized is None:
+        return None
+    if len(normalized) <= 20:
+        return normalized
+    match = _PR_URL_NUMBER_RE.search(normalized)
+    if match:
+        return match.group(1)[:20]
+    return normalized[:20]
+
+
+def _apply_daily_failure_update_fields(
+    rec: DailyFailureRecord,
+    update: DailyFailureUpdateRequest | DailyFailureBatchUpdateRequest,
+    update_fields: set[str],
+) -> None:
+    if "processing_status" in update_fields and update.processing_status is not None:
+        rec.processing_status = update.processing_status
+    if "owner" in update_fields:
+        rec.owner = _normalize_optional_text(update.owner)
+    if "problem_category" in update_fields:
+        rec.problem_category = _normalize_problem_categories_str(update.problem_category)
+    if "problem_description" in update_fields:
+        rec.problem_description = _normalize_optional_text(update.problem_description)
+    if "is_ci_issue" in update_fields:
+        rec.is_ci_issue = update.is_ci_issue
+    if "dts_ticket" in update_fields:
+        rec.dts_ticket = _normalize_optional_text(update.dts_ticket)
+    if "introduced_pr" in update_fields:
+        rec.introduced_pr = _normalize_optional_text(update.introduced_pr)
+    if "fixed_pr" in update_fields:
+        normalized_fixed_pr = _normalize_optional_text(update.fixed_pr)
+        rec.fixed_pr = normalized_fixed_pr
+        if "related_pr" not in update_fields:
+            rec.related_pr = _compact_related_pr(normalized_fixed_pr)
+    if "related_pr" in update_fields:
+        normalized_related_pr = _normalize_optional_text(update.related_pr)
+        rec.related_pr = _compact_related_pr(normalized_related_pr)
+        if "fixed_pr" not in update_fields:
+            rec.fixed_pr = normalized_related_pr
+    if "notes" in update_fields:
+        rec.notes = update.notes
+    if "processing_time" in update_fields:
+        rec.processing_time = update.processing_time
+    if "closure_time" in update_fields:
+        rec.closure_time = update.closure_time
 
 
 @router.get("/daily-failures/paginated", response_model=DailyFailurePageResponse)
@@ -5765,6 +6010,18 @@ async def list_daily_failures_paginated(
                     func.lower(func.coalesce(DailyFailureRecord.notes, "")).contains(
                         kw, autoescape=True
                     ),
+                    func.lower(func.coalesce(DailyFailureRecord.problem_description, "")).contains(
+                        kw, autoescape=True
+                    ),
+                    func.lower(func.coalesce(DailyFailureRecord.dts_ticket, "")).contains(
+                        kw, autoescape=True
+                    ),
+                    func.lower(func.coalesce(DailyFailureRecord.introduced_pr, "")).contains(
+                        kw, autoescape=True
+                    ),
+                    func.lower(func.coalesce(DailyFailureRecord.fixed_pr, "")).contains(
+                        kw, autoescape=True
+                    ),
                     func.lower(func.coalesce(DailyFailureRecord.owner_group_pl, "")).contains(
                         kw, autoescape=True
                     ),
@@ -5961,22 +6218,7 @@ async def update_failure_status(
             detail="至少提供一个需要更新的字段",
         )
 
-    if "processing_status" in update_fields and update.processing_status is not None:
-        rec.processing_status = update.processing_status
-    if "owner" in update_fields:
-        rec.owner = update.owner.strip() if update.owner and update.owner.strip() else None
-    if "problem_category" in update_fields:
-        rec.problem_category = _normalize_problem_categories_str(update.problem_category)
-    if "is_ci_issue" in update_fields:
-        rec.is_ci_issue = update.is_ci_issue
-    if "related_pr" in update_fields:
-        rec.related_pr = update.related_pr
-    if "notes" in update_fields:
-        rec.notes = update.notes
-    if "processing_time" in update_fields:
-        rec.processing_time = update.processing_time
-    if "closure_time" in update_fields:
-        rec.closure_time = update.closure_time
+    _apply_daily_failure_update_fields(rec, update, update_fields)
     rec.updated_by = current_user.username
     rec.status_updated_at = datetime.now(UTC)
     await db.commit()
@@ -6026,22 +6268,7 @@ async def batch_update_failure_status(
         raise HTTPException(403, "包含无权处理的记录，未执行批量更新")
     now = datetime.now(UTC)
     for rec in records:
-        if "processing_status" in update_fields:
-            rec.processing_status = update.processing_status
-        if "owner" in update_fields:
-            rec.owner = update.owner.strip() if update.owner and update.owner.strip() else None
-        if "problem_category" in update_fields:
-            rec.problem_category = _normalize_problem_categories_str(update.problem_category)
-        if "is_ci_issue" in update_fields:
-            rec.is_ci_issue = update.is_ci_issue
-        if "related_pr" in update_fields:
-            rec.related_pr = update.related_pr
-        if "notes" in update_fields:
-            rec.notes = update.notes
-        if "processing_time" in update_fields:
-            rec.processing_time = update.processing_time
-        if "closure_time" in update_fields:
-            rec.closure_time = update.closure_time
+        _apply_daily_failure_update_fields(rec, update, update_fields)
         rec.updated_by = current_user.username
         rec.status_updated_at = now
 

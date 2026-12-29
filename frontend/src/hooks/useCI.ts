@@ -386,9 +386,36 @@ export const useUpdateFailureStatus = () => {
   return useMutation({
     mutationFn: ({ jobDbId, data }: { jobDbId: number; data: ciApi.DailyFailureUpdateRequest }) =>
       ciApi.updateFailureStatus(jobDbId, data),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['daily-failures'] })
-      queryClient.invalidateQueries({ queryKey: ['daily-failures-page'] })
+    onSuccess: (updatedJob) => {
+      queryClient.setQueriesData<ciApi.DailyFailurePageResponse>(
+        { queryKey: ['daily-failures-page'] },
+        (old) => {
+          if (!old?.items || !old.items.some((item) => item.id === updatedJob.id)) return old
+          return {
+            ...old,
+            items: old.items.map((item) => (
+              item.id === updatedJob.id ? { ...item, ...updatedJob } : item
+            )),
+          }
+        },
+      )
+      queryClient.setQueriesData<ciApi.DailyFailureListResponse[]>(
+        { queryKey: ['daily-failures'] },
+        (old) => {
+          if (!Array.isArray(old)) return old
+          return old.map((day) => {
+            if (!day.jobs.some((job) => job.id === updatedJob.id)) return day
+            return {
+              ...day,
+              jobs: day.jobs.map((job) => (
+                job.id === updatedJob.id ? { ...job, ...updatedJob } : job
+              )),
+            }
+          })
+        },
+      )
+      void queryClient.invalidateQueries({ queryKey: ['daily-failures'] })
+      void queryClient.invalidateQueries({ queryKey: ['daily-failures-page'] })
     },
   })
 }
@@ -401,6 +428,27 @@ export const useBatchUpdateFailureStatus = () => {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['daily-failures'] })
       queryClient.invalidateQueries({ queryKey: ['daily-failures-page'] })
+    },
+  })
+}
+
+export const useDailyFailureProblemCategories = (enabled = true) => {
+  return useQuery({
+    queryKey: ['daily-failure-problem-categories'],
+    queryFn: () => ciApi.getDailyFailureProblemCategories(),
+    enabled,
+    staleTime: 60_000,
+  })
+}
+
+export const useUpdateDailyFailureProblemCategories = () => {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (items: ciApi.DailyFailureProblemCategoryItem[]) =>
+      ciApi.updateDailyFailureProblemCategories(items),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(['daily-failure-problem-categories'], updated)
+      void queryClient.invalidateQueries({ queryKey: ['daily-failure-problem-categories'] })
     },
   })
 }

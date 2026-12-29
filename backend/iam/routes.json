@@ -104,6 +104,8 @@
   "GET /api/v1/ci/public/analysis/{share_token}/pdf": "share.ci.download",
   "GET /api/v1/ci/daily-failures/paginated": "ci.failure.read",
   "GET /api/v1/ci/daily-failures": "ci.failure.read",
+  "GET /api/v1/ci/daily-failures/problem-categories": "ci.failure.read",
+  "PUT /api/v1/ci/daily-failures/problem-categories": "ci.failure.manage_categories",
   "GET /api/v1/ci/daily-failures/export": "ci.failure.export",
   "PUT /api/v1/ci/daily-failures/{record_id}/status": "ci.failure.update",
   "PUT /api/v1/ci/daily-failures/batch-status": "ci.failure.batch_update",

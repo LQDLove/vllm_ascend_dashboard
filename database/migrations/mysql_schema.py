@@ -66,7 +66,11 @@ TABLE_COLUMN_MIGRATIONS = {
     # 否则 _populate_daily_failure_records 写入会因 Unknown column 报 1054 被静默吞掉。
     "daily_failure_records": {
         "source_branch": "VARCHAR(100) NOT NULL DEFAULT 'main'",
-        "problem_category": "VARCHAR(50) NULL",
+        "problem_category": "VARCHAR(255) NULL",
+        "problem_description": "TEXT NULL",
+        "dts_ticket": "VARCHAR(255) NULL",
+        "introduced_pr": "VARCHAR(255) NULL",
+        "fixed_pr": "VARCHAR(255) NULL",
         "related_pr": "VARCHAR(20) NULL",
         "processing_time": "TIMESTAMP NULL",
         "closure_time": "TIMESTAMP NULL",
@@ -260,6 +264,41 @@ async def _widen_ci_payload(db, table: str) -> None:
         raise RuntimeError(f"Failed to widen {table}.data to MEDIUMTEXT")
 
 
+async def _widen_daily_failure_problem_category(db) -> None:
+    """Allow longer or multi-selected custom problem categories."""
+    target = await _resolve_table_target(db, "daily_failure_records")
+    schema = target.physical_schema or await _current_schema(db)
+    column = text("""
+        SELECT DATA_TYPE, CHARACTER_MAXIMUM_LENGTH, IS_NULLABLE, CHARACTER_SET_NAME, COLLATION_NAME
+        FROM information_schema.columns
+        WHERE table_schema = :schema AND table_name = :table AND column_name = 'problem_category'
+    """)
+    params = {"schema": schema, "table": target.physical_table}
+    data_type, max_len, nullable, charset, collation = (await db.execute(column, params)).one()
+    if data_type in ("text", "mediumtext", "longtext") or (
+        data_type == "varchar" and max_len is not None and int(max_len) >= 255
+    ):
+        return
+    physical_name = f"{_quoted_identifier(schema)}.{_quoted_identifier(target.physical_table)}"
+    null_sql = "NULL" if nullable == "YES" else "NOT NULL"
+    logger.info(
+        "Widening %s.problem_category from %s(%s) to VARCHAR(255)",
+        physical_name,
+        data_type,
+        max_len,
+    )
+    charset_sql = (
+        f" CHARACTER SET {_quoted_identifier(charset)} COLLATE {_quoted_identifier(collation)}"
+        if charset and collation
+        else ""
+    )
+    await db.execute(text(
+        f"ALTER TABLE {physical_name} MODIFY COLUMN `problem_category` VARCHAR(255)"
+        f"{charset_sql} {null_sql}"
+    ))
+    await _refresh_forwarding_view(db, target)
+
+
 async def _inspection(
     db, table: str, schema: str | None = None
 ) -> tuple[set[str], set[str]]:
@@ -326,6 +365,7 @@ async def migrate() -> None:
 
             for table in ("ci_results", "ci_jobs"):
                 await _widen_ci_payload(db, table)
+            await _widen_daily_failure_problem_category(db)
 
             if any(item in added for item in (
                 "test_cases.lifetime_runs", "test_cases.lifetime_failures"

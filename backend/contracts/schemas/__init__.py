@@ -668,7 +668,11 @@ class DailyFailureJob(BaseModel):
     closure_time: datetime | None = None
     processing_status: str = "未处理"
     problem_category: str | None = None
+    problem_description: str | None = None
     is_ci_issue: bool | None = None
+    dts_ticket: str | None = None
+    introduced_pr: str | None = None
+    fixed_pr: str | None = None
     related_pr: str | None = None
     notes: str | None = None
     updated_by: str | None = None
@@ -698,7 +702,11 @@ class DailyFailureUpdateRequest(BaseModel):
     )
     owner: str | None = Field(default=None, max_length=100)
     problem_category: str | None = None
+    problem_description: str | None = None
     is_ci_issue: bool | None = None
+    dts_ticket: str | None = Field(default=None, max_length=255)
+    introduced_pr: str | None = Field(default=None, max_length=255)
+    fixed_pr: str | None = Field(default=None, max_length=255)
     related_pr: str | None = None
     notes: str | None = None
     processing_time: datetime | None = None
@@ -714,7 +722,11 @@ class DailyFailureBatchUpdateRequest(BaseModel):
     )
     owner: str | None = Field(default=None, max_length=100)
     problem_category: str | None = None
+    problem_description: str | None = None
     is_ci_issue: bool | None = None
+    dts_ticket: str | None = Field(default=None, max_length=255)
+    introduced_pr: str | None = Field(default=None, max_length=255)
+    fixed_pr: str | None = Field(default=None, max_length=255)
     related_pr: str | None = None
     notes: str | None = None
     processing_time: datetime | None = None
@@ -755,6 +767,24 @@ class DailyFailureDeletedPageResponse(BaseModel):
     total: int
     page: int
     page_size: int
+
+
+class DailyFailureProblemCategoryItem(BaseModel):
+    """每日失败追踪 - 实际问题分类标签配置项"""
+    name: str = Field(..., min_length=1, max_length=40)
+    color: str = Field(default="blue", max_length=32)
+    enabled: bool = True
+
+
+class DailyFailureProblemCategoriesResponse(BaseModel):
+    """每日失败追踪 - 实际问题分类配置响应"""
+    items: list[DailyFailureProblemCategoryItem]
+    updated_at: datetime | None = None
+
+
+class DailyFailureProblemCategoriesUpdateRequest(BaseModel):
+    """更新实际问题分类配置请求"""
+    items: list[DailyFailureProblemCategoryItem] = Field(..., max_length=50)
 
 
 # ============ Nightly Test Case Schemas ============

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   Button,
   Checkbox,
@@ -13,6 +13,7 @@ import {
   Row,
   Select,
   Space,
+  Switch,
   Table,
   Tag,
   Tooltip,
@@ -20,24 +21,28 @@ import {
   message as antdMessage,
 } from 'antd'
 import {
+  ArrowDownOutlined,
+  ArrowUpOutlined,
   DeleteOutlined,
   DownloadOutlined,
   EditOutlined,
   PlusOutlined,
   ReloadOutlined,
   RollbackOutlined,
+  TagsOutlined,
 } from '@ant-design/icons'
 import type { ColumnsType } from 'antd/es/table'
 import type { Dayjs } from 'dayjs'
 import { QueryFailure } from '../components/QueryFailure'
 import { useDeletedDailyFailures, useRestoreDailyFailures } from '../hooks/useCI'
-import type { DailyFailureJob } from '../services/ci'
+import type { DailyFailureJob, DailyFailureProblemCategoryItem } from '../services/ci'
 import { responseErrorText } from '../utils/requestError'
 import { formatTimezone } from '../utils/timezone'
 import { STATUS_CONFIG } from './DailyFailureColumns'
 import {
+  DEFAULT_PROBLEM_CATEGORY_ITEMS,
   EXPORT_COLUMNS,
-  PROBLEM_CATEGORIES,
+  PROBLEM_CATEGORY_COLOR_OPTIONS,
   resolveBranch,
   resolveModelName,
   type ExportColumnFilter,
@@ -242,10 +247,17 @@ export function DailyFailureBatchEditModal({
   setBatchStatus,
   batchProblemCategory,
   setBatchProblemCategory,
+  enabledCategories,
+  batchProblemDescription,
+  setBatchProblemDescription,
   batchIsCiIssue,
   setBatchIsCiIssue,
-  batchRelatedPr,
-  setBatchRelatedPr,
+  batchDtsTicket,
+  setBatchDtsTicket,
+  batchIntroducedPr,
+  setBatchIntroducedPr,
+  batchFixedPr,
+  setBatchFixedPr,
   batchNotes,
   setBatchNotes,
 }: {
@@ -265,10 +277,17 @@ export function DailyFailureBatchEditModal({
   setBatchStatus: (v: string | undefined) => void
   batchProblemCategory: string[] | undefined
   setBatchProblemCategory: (v: string[] | undefined) => void
+  enabledCategories: DailyFailureProblemCategoryItem[]
+  batchProblemDescription: string | undefined
+  setBatchProblemDescription: (v: string | undefined) => void
   batchIsCiIssue: 'yes' | 'no' | 'clear' | undefined
   setBatchIsCiIssue: (v: 'yes' | 'no' | 'clear' | undefined) => void
-  batchRelatedPr: string | undefined
-  setBatchRelatedPr: (v: string | undefined) => void
+  batchDtsTicket: string | undefined
+  setBatchDtsTicket: (v: string | undefined) => void
+  batchIntroducedPr: string | undefined
+  setBatchIntroducedPr: (v: string | undefined) => void
+  batchFixedPr: string | undefined
+  setBatchFixedPr: (v: string | undefined) => void
   batchNotes: string | undefined
   setBatchNotes: (v: string | undefined) => void
 }) {
@@ -349,16 +368,41 @@ export function DailyFailureBatchEditModal({
           />
         </div>
         <div>
-          <Text type="secondary">实际问题分类（可多选）：</Text>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <Text type="secondary">实际问题分类（可多选）：</Text>
+            <Space size={4}>
+              <Button type="link" size="small" onClick={() => setBatchProblemCategory(undefined)}>
+                不修改
+              </Button>
+              <Button type="link" size="small" onClick={() => setBatchProblemCategory([])}>
+                清空分类
+              </Button>
+            </Space>
+          </div>
           <Select
             mode="multiple"
-            value={batchProblemCategory}
+            value={batchProblemCategory ?? []}
             onChange={(vals) => setBatchProblemCategory(vals.length > 0 ? vals : undefined)}
             allowClear
-            placeholder="不修改"
+            placeholder={batchProblemCategory !== undefined && batchProblemCategory.length === 0 ? '将清空实际问题分类' : '不修改'}
+            notFoundContent="暂无已启用分类"
             style={{ width: '100%', marginTop: 4 }}
-            options={PROBLEM_CATEGORIES.map(category => ({ label: category, value: category }))}
+            options={enabledCategories.map((cat) => ({
+              label: cat.name,
+              value: cat.name,
+              color: cat.color,
+            }))}
+            optionRender={(option) => (
+              <Tag color={String(option.data.color || 'default')} style={{ marginInlineEnd: 0 }}>
+                {option.label}
+              </Tag>
+            )}
           />
+          {batchProblemCategory !== undefined && (
+            <Text type="secondary" style={{ display: 'block', marginTop: 4, fontSize: 12 }}>
+              {batchProblemCategory.length > 0 ? `将更新为：${batchProblemCategory.join('、')}` : '将清空实际问题分类'}
+            </Text>
+          )}
         </div>
         <div>
           <Text type="secondary">是否为 CI 问题导致失败：</Text>
@@ -376,16 +420,97 @@ export function DailyFailureBatchEditModal({
           />
         </div>
         <div>
-          <Text type="secondary">关联 PR：</Text>
-          <Input
-            value={batchRelatedPr}
-            onChange={(event) => setBatchRelatedPr(event.target.value)}
-            placeholder="不修改；填写如 1234"
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <Text type="secondary">问题描述：</Text>
+            {batchProblemDescription !== undefined && (
+              <Button type="link" size="small" onClick={() => setBatchProblemDescription(undefined)}>
+                不修改
+              </Button>
+            )}
+          </div>
+          <TextArea
+            value={batchProblemDescription ?? ''}
+            onChange={(event) => setBatchProblemDescription(event.target.value)}
+            placeholder="不修改"
+            rows={3}
             style={{ marginTop: 4 }}
           />
+          {batchProblemDescription !== undefined && !batchProblemDescription.trim() && (
+            <Text type="secondary" style={{ display: 'block', marginTop: 4, fontSize: 12 }}>
+              将清空问题描述
+            </Text>
+          )}
         </div>
         <div>
-          <Text type="secondary">备注：</Text>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <Text type="secondary">DTS单：</Text>
+            {batchDtsTicket !== undefined && (
+              <Button type="link" size="small" onClick={() => setBatchDtsTicket(undefined)}>
+                不修改
+              </Button>
+            )}
+          </div>
+          <Input
+            value={batchDtsTicket ?? ''}
+            onChange={(event) => setBatchDtsTicket(event.target.value)}
+            allowClear
+            placeholder="不修改；填写 DTS 单号或链接"
+            style={{ marginTop: 4 }}
+          />
+          {batchDtsTicket !== undefined && !batchDtsTicket.trim() && (
+            <Text type="secondary" style={{ display: 'block', marginTop: 4, fontSize: 12 }}>
+              将清空 DTS 单
+            </Text>
+          )}
+        </div>
+        <Row gutter={[12, 12]}>
+          <Col xs={24} sm={12}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <Text type="secondary">引入 PR：</Text>
+              {batchIntroducedPr !== undefined && (
+                <Button type="link" size="small" onClick={() => setBatchIntroducedPr(undefined)}>
+                  不修改
+                </Button>
+              )}
+            </div>
+            <Input
+              value={batchIntroducedPr ?? ''}
+              onChange={(event) => setBatchIntroducedPr(event.target.value)}
+              allowClear
+              placeholder="不修改；如 29067"
+              style={{ marginTop: 4 }}
+            />
+            {batchIntroducedPr !== undefined && !batchIntroducedPr.trim() && (
+              <Text type="secondary" style={{ display: 'block', marginTop: 4, fontSize: 12 }}>
+                将清空引入 PR
+              </Text>
+            )}
+          </Col>
+          <Col xs={24} sm={12}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <Text type="secondary">修复 PR：</Text>
+              {batchFixedPr !== undefined && (
+                <Button type="link" size="small" onClick={() => setBatchFixedPr(undefined)}>
+                  不修改
+                </Button>
+              )}
+            </div>
+            <Input
+              value={batchFixedPr ?? ''}
+              onChange={(event) => setBatchFixedPr(event.target.value)}
+              allowClear
+              placeholder="不修改；如 29100"
+              style={{ marginTop: 4 }}
+            />
+            {batchFixedPr !== undefined && !batchFixedPr.trim() && (
+              <Text type="secondary" style={{ display: 'block', marginTop: 4, fontSize: 12 }}>
+                将清空修复 PR
+              </Text>
+            )}
+          </Col>
+        </Row>
+        <div>
+          <Text type="secondary">进展 / 备注：</Text>
           <TextArea
             value={batchNotes}
             onChange={(event) => setBatchNotes(event.target.value)}
@@ -415,10 +540,18 @@ export function DailyFailureSingleEditModal({
   setEditStatus,
   editProblemCategory,
   setEditProblemCategory,
+  enabledCategories,
+  categoryMetaMap,
+  editProblemDescription,
+  setEditProblemDescription,
   editIsCiIssue,
   setEditIsCiIssue,
-  editRelatedPr,
-  setEditRelatedPr,
+  editDtsTicket,
+  setEditDtsTicket,
+  editIntroducedPr,
+  setEditIntroducedPr,
+  editFixedPr,
+  setEditFixedPr,
   editNotes,
   setEditNotes,
 }: {
@@ -437,10 +570,18 @@ export function DailyFailureSingleEditModal({
   setEditStatus: (v: string) => void
   editProblemCategory: string[]
   setEditProblemCategory: (v: string[]) => void
+  enabledCategories: DailyFailureProblemCategoryItem[]
+  categoryMetaMap: Record<string, { color: string; label: string; enabled: boolean }>
+  editProblemDescription: string
+  setEditProblemDescription: (v: string) => void
   editIsCiIssue: 'yes' | 'no' | undefined
   setEditIsCiIssue: (v: 'yes' | 'no' | undefined) => void
-  editRelatedPr: string
-  setEditRelatedPr: (v: string) => void
+  editDtsTicket: string
+  setEditDtsTicket: (v: string) => void
+  editIntroducedPr: string
+  setEditIntroducedPr: (v: string) => void
+  editFixedPr: string
+  setEditFixedPr: (v: string) => void
   editNotes: string
   setEditNotes: (v: string) => void
 }) {
@@ -499,15 +640,39 @@ export function DailyFailureSingleEditModal({
             />
           </div>
           <div>
-            <Text type="secondary">问题分类（可多选）：</Text>
+            <Text type="secondary">实际问题分类（可多选）：</Text>
             <Select
               mode="multiple"
               value={editProblemCategory}
               onChange={(v) => setEditProblemCategory(v)}
               placeholder="选择问题分类"
+              notFoundContent="暂无已启用分类"
               allowClear
               style={{ width: '100%', marginTop: 4 }}
-              options={PROBLEM_CATEGORIES.map(c => ({ label: c, value: c }))}
+              options={[
+                ...enabledCategories.map((cat) => ({
+                  label: cat.name,
+                  value: cat.name,
+                  color: cat.color,
+                  disabledFlag: false,
+                })),
+                ...editProblemCategory
+                  .filter((name) => !enabledCategories.some((cat) => cat.name === name))
+                  .map((name) => ({
+                    label: `${name}（已停用）`,
+                    value: name,
+                    color: categoryMetaMap[name]?.color || 'default',
+                    disabledFlag: true,
+                  })),
+              ]}
+              optionRender={(option) => (
+                <Space size={6}>
+                  <Tag color={String(option.data.color || 'default')} style={{ marginInlineEnd: 0 }}>
+                    {String(option.value)}
+                  </Tag>
+                  {option.data.disabledFlag ? <Text type="secondary" style={{ fontSize: 12 }}>已停用</Text> : null}
+                </Space>
+              )}
             />
           </div>
           <div>
@@ -525,20 +690,53 @@ export function DailyFailureSingleEditModal({
             />
           </div>
           <div>
-            <Text type="secondary">关联 PR{editProblemCategory.includes('代码问题') || editProblemCategory.includes('开发代码') ? ' (建议填写)' : ''}：</Text>
-            <Input
-              value={editRelatedPr}
-              onChange={(e) => setEditRelatedPr(e.target.value)}
-              placeholder="如 1234"
+            <Text type="secondary">问题描述：</Text>
+            <TextArea
+              value={editProblemDescription}
+              onChange={(e) => setEditProblemDescription(e.target.value)}
+              placeholder="输入问题描述..."
+              rows={3}
               style={{ marginTop: 4 }}
             />
           </div>
           <div>
-            <Text type="secondary">备注：</Text>
+            <Text type="secondary">DTS单：</Text>
+            <Input
+              value={editDtsTicket}
+              onChange={(e) => setEditDtsTicket(e.target.value)}
+              allowClear
+              placeholder="如 DTS202612290001 或链接"
+              style={{ marginTop: 4 }}
+            />
+          </div>
+          <Row gutter={[12, 12]}>
+            <Col xs={24} sm={12}>
+              <Text type="secondary">引入 PR：</Text>
+              <Input
+                value={editIntroducedPr}
+                onChange={(e) => setEditIntroducedPr(e.target.value)}
+                allowClear
+                placeholder="如 29067 或 PR 链接"
+                style={{ marginTop: 4 }}
+              />
+            </Col>
+            <Col xs={24} sm={12}>
+              <Text type="secondary">修复 PR{editProblemCategory.includes('代码问题') || editProblemCategory.includes('开发代码') ? ' (建议填写)' : ''}：</Text>
+              <Input
+                value={editFixedPr}
+                onChange={(e) => setEditFixedPr(e.target.value)}
+                allowClear
+                placeholder="如 29100 或 PR 链接"
+                style={{ marginTop: 4 }}
+              />
+            </Col>
+          </Row>
+          <div>
+            <Text type="secondary">进展 / 备注：</Text>
             <TextArea
               value={editNotes}
               onChange={(e) => setEditNotes(e.target.value)}
-              placeholder="输入处理备注..."
+              placeholder="输入处理进展或备注..."
               rows={4}
               style={{ marginTop: 4 }}
             />
@@ -826,5 +1024,298 @@ export function DailyFailureDeletedDrawer({
         />
       </div>
     </Drawer>
+  )
+}
+
+const CATEGORY_SEPARATOR_RE = /[,，;；]/
+
+export function DailyFailureCategoryConfigModal({
+  open,
+  items,
+  saving,
+  onSave,
+  onCancel,
+}: {
+  open: boolean
+  items: DailyFailureProblemCategoryItem[]
+  saving: boolean
+  onSave: (nextItems: DailyFailureProblemCategoryItem[]) => Promise<void>
+  onCancel: () => void
+}) {
+  const [message, messageContext] = antdMessage.useMessage()
+  const [draft, setDraft] = useState<DailyFailureProblemCategoryItem[]>(items)
+  const [newName, setNewName] = useState('')
+  const [newColor, setNewColor] = useState('blue')
+
+  useEffect(() => {
+    if (open) {
+      setDraft(items.map((item) => ({ ...item })))
+      setNewName('')
+      setNewColor('blue')
+    }
+  }, [items, open])
+
+  const enabledCount = draft.filter((item) => item.enabled).length
+
+  const handleAdd = () => {
+    const trimmed = newName.trim()
+    if (!trimmed) {
+      message.warning('请输入分类名称')
+      return
+    }
+    if (trimmed === '__unset__') {
+      message.warning('分类名称不能使用系统保留值')
+      return
+    }
+    if (CATEGORY_SEPARATOR_RE.test(trimmed)) {
+      message.warning('分类名称不能包含逗号或分号')
+      return
+    }
+    if (draft.some((item) => item.name.trim() === trimmed)) {
+      message.warning(`分类「${trimmed}」已存在`)
+      return
+    }
+    if (draft.length >= 50) {
+      message.warning('最多支持配置 50 个分类')
+      return
+    }
+    setDraft((prev) => [...prev, { name: trimmed, color: newColor, enabled: true }])
+    setNewName('')
+  }
+
+  const handleMove = (index: number, delta: -1 | 1) => {
+    const target = index + delta
+    if (target < 0 || target >= draft.length) return
+    setDraft((prev) => {
+      const next = [...prev]
+      const [moved] = next.splice(index, 1)
+      next.splice(target, 0, moved)
+      return next
+    })
+  }
+
+  const handleConfirm = async () => {
+    const pendingName = newName.trim()
+    const candidateItems = pendingName
+      ? [...draft, { name: pendingName, color: newColor, enabled: true }]
+      : draft
+    if (candidateItems.length > 50) {
+      message.error('最多支持配置 50 个分类')
+      return
+    }
+    const normalized: DailyFailureProblemCategoryItem[] = []
+    const seen = new Set<string>()
+    for (const item of candidateItems) {
+      const trimmed = item.name.trim()
+      if (!trimmed) {
+        message.error('存在空的分类名称，请填写或删除后再保存')
+        return
+      }
+      if (trimmed === '__unset__') {
+        message.error('分类名称不能使用系统保留值')
+        return
+      }
+      if (CATEGORY_SEPARATOR_RE.test(trimmed)) {
+        message.error(`分类名称「${trimmed}」不能包含逗号或分号`)
+        return
+      }
+      if (seen.has(trimmed)) {
+        message.error(`分类名称「${trimmed}」重复，请修改后再保存`)
+        return
+      }
+      seen.add(trimmed)
+      normalized.push({
+        name: trimmed,
+        color: item.color || 'default',
+        enabled: Boolean(item.enabled),
+      })
+    }
+    await onSave(normalized)
+  }
+
+  return (
+    <Modal
+      title={(
+        <Space wrap>
+          <TagsOutlined />
+          <span>实际问题分类配置</span>
+          <Text type="secondary" style={{ fontSize: 13, fontWeight: 400 }}>
+            已启用 {enabledCount} / 共 {draft.length} 项
+          </Text>
+        </Space>
+      )}
+      open={open}
+      onCancel={onCancel}
+      width={660}
+      footer={(
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <Popconfirm
+            title="恢复默认分类？"
+            description="将草稿重置为默认 6 个分类，点击「保存配置」后生效。"
+            okText="恢复"
+            cancelText="取消"
+            onConfirm={() => setDraft(DEFAULT_PROBLEM_CATEGORY_ITEMS.map((item) => ({ ...item })))}
+          >
+            <Button size="small" type="link" style={{ paddingInline: 0 }}>
+              恢复默认
+            </Button>
+          </Popconfirm>
+          <Space size={8}>
+            <Button onClick={onCancel}>取消</Button>
+            <Button type="primary" loading={saving} onClick={() => void handleConfirm()}>
+              保存配置
+            </Button>
+          </Space>
+        </div>
+      )}
+    >
+      {messageContext}
+      <Space direction="vertical" size={14} style={{ width: '100%' }}>
+        <Text type="secondary" style={{ fontSize: 13 }}>
+          可自定义标签名称、配色与顺序；仅开启「启用」的分类会在行内选择和编辑弹窗中展示，已停用分类仍保留历史记录展示与筛选。
+        </Text>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <Input
+            value={newName}
+            maxLength={40}
+            placeholder="输入新分类名称（如：算子问题）"
+            onChange={(e) => setNewName(e.target.value)}
+            onPressEnter={handleAdd}
+            style={{ flex: 1, minWidth: 0 }}
+          />
+          <Select
+            value={newColor}
+            onChange={setNewColor}
+            style={{ width: 112, flexShrink: 0 }}
+            options={PROBLEM_CATEGORY_COLOR_OPTIONS}
+            optionRender={(option) => (
+              <Tag color={String(option.value)} style={{ marginInlineEnd: 0 }}>
+                {option.label}
+              </Tag>
+            )}
+            labelRender={(option) => (
+              <Tag color={String(option.value)} style={{ marginInlineEnd: 0 }}>
+                {option.label}
+              </Tag>
+            )}
+          />
+          <Button type="primary" icon={<PlusOutlined />} onClick={handleAdd}>
+            添加
+          </Button>
+        </div>
+
+        <div
+          style={{
+            border: '1px solid var(--border-subtle)',
+            borderRadius: 8,
+            maxHeight: 360,
+            overflowY: 'auto',
+          }}
+        >
+          {draft.length === 0 ? (
+            <Empty
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+              description="暂无问题分类，请在上方添加"
+              style={{ marginBlock: 24 }}
+            />
+          ) : (
+            draft.map((item, idx) => (
+              <div
+                key={`cat-row-${idx}`}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  padding: '8px 12px',
+                  borderBottom: idx < draft.length - 1 ? '1px solid var(--border-divider)' : undefined,
+                  opacity: item.enabled ? 1 : 0.65,
+                }}
+              >
+                <Tooltip title={item.enabled ? '已启用（点击停用）' : '已停用（点击启用）'}>
+                  <Switch
+                    size="small"
+                    checked={item.enabled}
+                    onChange={(checked) => {
+                      setDraft((prev) => prev.map((row, rowIdx) => (
+                        rowIdx === idx ? { ...row, enabled: checked } : row
+                      )))
+                    }}
+                  />
+                </Tooltip>
+                <div style={{ width: 120, flexShrink: 0, overflow: 'hidden' }}>
+                  <Tag
+                    color={item.color || 'default'}
+                    style={{
+                      marginInlineEnd: 0,
+                      maxWidth: '100%',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      verticalAlign: 'middle',
+                    }}
+                  >
+                    {item.name.trim() || '未命名'}
+                  </Tag>
+                </div>
+                <Input
+                  size="small"
+                  value={item.name}
+                  maxLength={40}
+                  placeholder="分类名称"
+                  onChange={(e) => {
+                    const nextVal = e.target.value
+                    setDraft((prev) => prev.map((row, rowIdx) => (
+                      rowIdx === idx ? { ...row, name: nextVal } : row
+                    )))
+                  }}
+                  style={{ flex: 1, minWidth: 110 }}
+                />
+                <Select
+                  size="small"
+                  value={item.color || 'default'}
+                  style={{ width: 104, flexShrink: 0 }}
+                  options={PROBLEM_CATEGORY_COLOR_OPTIONS}
+                  onChange={(color) => {
+                    setDraft((prev) => prev.map((row, rowIdx) => (
+                      rowIdx === idx ? { ...row, color } : row
+                    )))
+                  }}
+                  optionRender={(option) => (
+                    <Tag color={String(option.value)} style={{ marginInlineEnd: 0 }}>
+                      {option.label}
+                    </Tag>
+                  )}
+                />
+                <Space size={2} style={{ flexShrink: 0 }}>
+                  <Button
+                    size="small"
+                    type="text"
+                    icon={<ArrowUpOutlined />}
+                    disabled={idx === 0}
+                    title="上移"
+                    onClick={() => handleMove(idx, -1)}
+                  />
+                  <Button
+                    size="small"
+                    type="text"
+                    icon={<ArrowDownOutlined />}
+                    disabled={idx === draft.length - 1}
+                    title="下移"
+                    onClick={() => handleMove(idx, 1)}
+                  />
+                  <Button
+                    size="small"
+                    type="text"
+                    danger
+                    icon={<DeleteOutlined />}
+                    title="删除"
+                    onClick={() => setDraft((prev) => prev.filter((_, rowIdx) => rowIdx !== idx))}
+                  />
+                </Space>
+              </div>
+            ))
+          )}
+        </div>
+      </Space>
+    </Modal>
   )
 }

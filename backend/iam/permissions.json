@@ -86,6 +86,7 @@
   {"code":"ci.failure.batch_update","name":"批量更新","feature":"CI / 每日失败追踪","level":"D","description":"另需单条更新权限，任一越界整批拒绝","requires":["ci.failure.read","ci.failure.update"]},
   {"code":"ci.failure.delete","name":"删除失败记录","feature":"CI / 每日失败追踪","level":"M","description":"逐条确认范围","requires":["ci.failure.read"]},
   {"code":"ci.failure.assign","name":"转派责任人","feature":"CI / 每日失败追踪","level":"M","description":"更新中包含owner时追加鉴权","requires":["ci.failure.read","ci.failure.update"]},
+  {"code":"ci.failure.manage_categories","name":"维护问题分类标签","feature":"CI / 每日失败追踪","level":"M","description":"新增、编辑、排序、删除及启停实际问题分类标签","requires":["ci.failure.read"]},
   {"code":"ci.failure.share","name":"创建或撤销公开分析链接","feature":"CI / 每日失败追踪","level":"S","description":"分享不是阅读的附带权限","requires":["ci.failure.read"]},
   {"code":"ci.evaluation.read","name":"查看CI / Agent 评价","feature":"CI / Agent 评价","level":"O","description":"评价与删除分开","requires":[]},
   {"code":"ci.evaluation.rate","name":"提交评价","feature":"CI / Agent 评价","level":"D","description":"另选此项，需所属功能可见","requires":["ci.evaluation.read"]},

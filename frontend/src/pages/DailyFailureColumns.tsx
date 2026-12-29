@@ -28,7 +28,6 @@ import type { DailyFailureJob } from '../services/ci'
 import { PROBLEM_CATEGORY_MAP, type FailureAnalysis } from '../services/failureAnalysis'
 import { formatTimezone } from '../utils/timezone'
 import {
-  PROBLEM_CATEGORIES,
   SECONDARY_CATEGORY_CODE_MAP,
   formatProblemCategories,
   isProgressResolved,
@@ -59,7 +58,7 @@ export function renderPrLink(value: string | null | undefined) {
   if (/^https?:\/\//i.test(trimmed)) {
     const prMatch = trimmed.match(/\/pull\/(\d+)/)
     return (
-      <a href={trimmed} target="_blank" rel="noopener noreferrer">
+      <a href={trimmed} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}>
         {prMatch ? `#${prMatch[1]}` : '查看PR'}
       </a>
     )
@@ -71,12 +70,92 @@ export function renderPrLink(value: string | null | undefined) {
         href={`https://github.com/vllm-project/vllm-ascend/pull/${normalized}`}
         target="_blank"
         rel="noopener noreferrer"
+        onClick={(e) => e.stopPropagation()}
       >
         #{normalized}
       </a>
     )
   }
   return <Text>{trimmed}</Text>
+}
+
+export function InlinePrCell({
+  value,
+  placeholder = 'PR号或链接',
+  onSave,
+}: {
+  value: string
+  placeholder?: string
+  onSave: (nextValue: string) => void
+}) {
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState(value)
+
+  useEffect(() => {
+    setDraft(value)
+  }, [value])
+
+  if (!editing) {
+    return (
+      <div
+        className="ci-failure-inline-cell"
+        role="button"
+        tabIndex={0}
+        title={value ? '点击空白处或编辑图标修改 PR' : '点击填写 PR 号或链接'}
+        onClick={(e) => {
+          if ((e.target as HTMLElement).closest('a')) return
+          e.stopPropagation()
+          setDraft(value)
+          setEditing(true)
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault()
+            setDraft(value)
+            setEditing(true)
+          }
+        }}
+      >
+        {value ? (
+          <Space size={4} wrap>
+            {renderPrLink(value)}
+            <EditOutlined style={{ fontSize: 11, color: 'var(--text-tertiary)' }} />
+          </Space>
+        ) : null}
+      </div>
+    )
+  }
+
+  const commit = () => {
+    const trimmed = draft.trim()
+    setEditing(false)
+    if (trimmed !== value) {
+      onSave(trimmed)
+    }
+  }
+
+  return (
+    <Input
+      autoFocus
+      size="small"
+      value={draft}
+      placeholder={placeholder}
+      onClick={(e) => e.stopPropagation()}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing) return
+        if (e.key === 'Escape') {
+          setDraft(value)
+          setEditing(false)
+        }
+        if (e.key === 'Enter') {
+          e.preventDefault()
+          commit()
+        }
+      }}
+    />
+  )
 }
 
 export function InlineTextCell({
@@ -244,15 +323,25 @@ export function InlineTagSelect({
 export function InlineMultiTagSelect({
   values,
   options,
+  allOptionsMap,
   placeholder = '请选择',
   onChange,
 }: {
   values: string[]
   options: InlineTagOption[]
+  allOptionsMap?: Record<string, { color: string; label: string }>
   placeholder?: string
   onChange: (next: string[]) => void
 }) {
   const selectedSet = new Set(values)
+  const activeOptionValues = new Set(options.map((opt) => opt.value))
+  const retainedDisabledValues = values.filter((val) => !activeOptionValues.has(val))
+
+  const resolveTagInfo = (val: string) => (
+    options.find((opt) => opt.value === val)
+    || (allOptionsMap?.[val] ? { value: val, label: allOptionsMap[val].label, color: allOptionsMap[val].color } : null)
+    || { value: val, label: val, color: 'default' }
+  )
 
   const toggleValue = (target: string) => {
     const next = selectedSet.has(target)
@@ -263,19 +352,43 @@ export function InlineMultiTagSelect({
 
   const content = (
     <div className="ci-inline-multi-popover" onClick={(e) => e.stopPropagation()}>
-      {options.map((opt) => {
-        const checked = selectedSet.has(opt.value)
-        return (
-          <div
-            key={opt.value}
-            className="ci-inline-multi-option"
-            onClick={() => toggleValue(opt.value)}
-          >
-            <Checkbox checked={checked} tabIndex={-1} style={{ pointerEvents: 'none' }} />
-            <Tag color={opt.color} style={{ marginInlineEnd: 0 }}>{opt.label}</Tag>
-          </div>
-        )
-      })}
+      {options.length === 0 && retainedDisabledValues.length === 0 ? (
+        <div style={{ padding: '4px 6px' }}>
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            暂无已启用分类，请在「分类配置」中启用
+          </Text>
+        </div>
+      ) : (
+        <>
+          {options.map((opt) => {
+            const checked = selectedSet.has(opt.value)
+            return (
+              <div
+                key={opt.value}
+                className="ci-inline-multi-option"
+                onClick={() => toggleValue(opt.value)}
+              >
+                <Checkbox checked={checked} tabIndex={-1} style={{ pointerEvents: 'none' }} />
+                <Tag color={opt.color} style={{ marginInlineEnd: 0 }}>{opt.label}</Tag>
+              </div>
+            )
+          })}
+          {retainedDisabledValues.map((val) => {
+            const info = resolveTagInfo(val)
+            return (
+              <div
+                key={val}
+                className="ci-inline-multi-option"
+                onClick={() => toggleValue(val)}
+              >
+                <Checkbox checked tabIndex={-1} style={{ pointerEvents: 'none' }} />
+                <Tag color={info.color} style={{ marginInlineEnd: 0 }}>{info.label}</Tag>
+                <Text type="secondary" style={{ fontSize: 11 }}>已停用</Text>
+              </div>
+            )
+          })}
+        </>
+      )}
       {values.length > 0 && (
         <div className="ci-inline-multi-footer">
           <span>已选 {values.length} 项</span>
@@ -298,11 +411,7 @@ export function InlineMultiTagSelect({
         {values.length > 0 ? (
           <Space size={[4, 4]} wrap style={{ cursor: 'pointer' }} title="点击修改（支持多选）">
             {values.map((val) => {
-              const info = options.find((opt) => opt.value === val) || {
-                value: val,
-                label: val,
-                color: 'default',
-              }
+              const info = resolveTagInfo(val)
               return (
                 <Tag key={val} color={info.color} style={{ cursor: 'pointer', marginInlineEnd: 0 }}>
                   {info.label}
@@ -350,6 +459,8 @@ export function buildJobColumns(
   onDeleteRow: (record: DailyFailureRow) => void,
   onUpdateProgress: (record: DailyFailureRow, progress: string) => void,
   onUpdateField: (record: DailyFailureRow, patch: InlineRowUpdates) => void,
+  enabledCategoryOptions: InlineTagOption[],
+  categoryMetaMap: Record<string, { color: string; label: string; enabled: boolean }>,
   can: (code: string) => boolean,
   canUpdate: (job: DailyFailureJob) => boolean,
   canSelect: boolean,
@@ -531,7 +642,7 @@ export function buildJobColumns(
         <InlineTextCell
           value={record.problem_description ?? ''}
           placeholder=""
-          onSave={(nextText) => onUpdateField(record, { problem_description: nextText })}
+          onSave={(nextText) => onUpdateField(record, { problem_description: nextText || null })}
         />
       ),
     },
@@ -559,20 +670,27 @@ export function buildJobColumns(
       dataIndex: 'problem_category',
       key: 'problem_category',
       width: 186,
-      render: (value: string | null | undefined, record: DailyFailureRow) => !canUpdate(record) ? (parseProblemCategories(value).map(code => PROBLEM_CATEGORY_MAP[code]?.label || code).join('、') || '—') : (
+      render: (value: string | null | undefined, record: DailyFailureRow) => !canUpdate(record) ? (
+        parseProblemCategories(value).length > 0 ? (
+          <Space size={[4, 4]} wrap>
+            {parseProblemCategories(value).map((code) => {
+              const info = categoryMetaMap[code] || PROBLEM_CATEGORY_MAP[code] || { color: 'default', label: code }
+              return (
+                <Tag key={code} color={info.color} style={{ marginInlineEnd: 0 }}>
+                  {info.label}
+                </Tag>
+              )
+            })}
+          </Space>
+        ) : '—'
+      ) : (
         <InlineMultiTagSelect
           values={parseProblemCategories(value)}
+          allOptionsMap={categoryMetaMap}
           onChange={(selected) => {
             onUpdateField(record, { problem_category: formatProblemCategories(selected) })
           }}
-          options={PROBLEM_CATEGORIES.map((category) => {
-            const info = PROBLEM_CATEGORY_MAP[category] || { color: 'default', label: category }
-            return {
-              value: category,
-              label: info.label,
-              color: info.color,
-            }
-          })}
+          options={enabledCategoryOptions}
         />
       ),
     },
@@ -677,7 +795,7 @@ export function buildJobColumns(
           value={record.dts_ticket ?? ''}
           placeholder=""
           multiline={false}
-          onSave={(nextText) => onUpdateField(record, { dts_ticket: nextText })}
+          onSave={(nextText) => onUpdateField(record, { dts_ticket: nextText || null })}
         />
       ),
     },
@@ -707,15 +825,32 @@ export function buildJobColumns(
       title: '引入PR',
       dataIndex: 'introduced_pr',
       key: 'introduced_pr',
-      width: 96,
-      render: (value: string | null | undefined) => renderPrLink(value),
+      width: 120,
+      render: (_: unknown, record: DailyFailureRow) => !canUpdate(record)
+        ? renderPrLink(record.introduced_pr)
+        : (
+          <InlinePrCell
+            value={record.introduced_pr ?? ''}
+            onSave={(nextText) => onUpdateField(record, { introduced_pr: nextText || null })}
+          />
+        ),
     },
     {
       title: '修复PR',
       dataIndex: 'fixed_pr',
       key: 'fixed_pr',
-      width: 96,
-      render: (_: unknown, record: DailyFailureJob) => renderPrLink(record.fixed_pr || record.related_pr),
+      width: 120,
+      render: (_: unknown, record: DailyFailureRow) => {
+        const effectivePr = record.fixed_pr === null ? '' : (record.fixed_pr || record.related_pr || '')
+        return !canUpdate(record)
+          ? renderPrLink(effectivePr)
+          : (
+            <InlinePrCell
+              value={effectivePr}
+              onSave={(nextText) => onUpdateField(record, { fixed_pr: nextText || null })}
+            />
+          )
+      },
     },
     {
       title: '操作',

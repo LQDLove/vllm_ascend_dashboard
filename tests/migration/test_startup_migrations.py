@@ -31,6 +31,8 @@ def test_explicit_migration_contains_all_compatibility_columns():
     # daily_failure_records: source_branch 缺失会导致 _populate_daily_failure_records
     # 写入报 1054 被静默吞掉，失败跟踪数据停滞。
     assert "source_branch" in TABLE_COLUMN_MIGRATIONS["daily_failure_records"]
+    for col in ("problem_description", "dts_ticket", "introduced_pr", "fixed_pr"):
+        assert col in TABLE_COLUMN_MIGRATIONS["daily_failure_records"]
     assert "branch" in TABLE_COLUMN_MIGRATIONS["release_ai_evaluations"]
     assert INDEX_MIGRATIONS["release_ai_evaluations"]["ix_release_ai_evaluations_branch"] == "branch"
     assert INDEX_MIGRATIONS["ci_jobs"]["ix_ci_jobs_processing_status"] == "processing_status"
