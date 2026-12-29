@@ -148,8 +148,11 @@
   background: var(--danger-surface);
   border-color: var(--danger-border);
 }
+.pr-stage-list button.pr-stage-cell--alert strong {
+  color: var(--danger-ink);
+}
 .pr-stage-list button.pr-stage-cell--alert:is(:hover, :focus-visible) {
-  border-color: var(--status-danger);
+  border-color: var(--danger-fill);
 }
 .pr-stage-cell-top {
   display: flex;
@@ -192,7 +195,7 @@
   color: var(--text-primary);
 }
 .pr-bottleneck-copy strong.pr-bottleneck-danger {
-  color: var(--status-danger);
+  color: var(--danger-ink);
 }
 .pr-inline-link {
   border: 0;
@@ -238,10 +241,10 @@
   text-align: start;
   font-variant-numeric: tabular-nums;
 }
-.pr-velocity-cell--brand { --vel-accent: var(--brand-600); }
-.pr-velocity-cell--success { --vel-accent: var(--status-success); }
-.pr-velocity-cell--warning { --vel-accent: var(--status-warning); }
-.pr-velocity-cell--danger { --vel-accent: var(--status-danger); }
+.pr-velocity-cell--brand { --vel-accent: var(--text-primary); }
+.pr-velocity-cell--success { --vel-accent: var(--success-fill); }
+.pr-velocity-cell--warning { --vel-accent: var(--warning-fill); }
+.pr-velocity-cell--danger { --vel-accent: var(--danger-fill); }
 
 .pr-velocity-cell--interactive {
   cursor: pointer;
@@ -277,17 +280,17 @@
 .pr-velocity-pill--success {
   background: var(--success-surface);
   border-color: var(--success-border);
-  color: var(--status-success);
+  color: var(--success-ink);
 }
 .pr-velocity-pill--warning {
   background: var(--warning-surface);
   border-color: var(--warning-border);
-  color: var(--status-warning);
+  color: var(--warning-ink);
 }
 .pr-velocity-pill--danger {
   background: var(--danger-surface);
   border-color: var(--danger-border);
-  color: var(--status-danger);
+  color: var(--danger-ink);
 }
 .pr-velocity-value-row {
   display: inline-flex;
@@ -335,10 +338,10 @@
   color: var(--text-tertiary);
 }
 .pr-velocity-throughput-nums strong {
-  color: var(--status-success);
+  color: var(--success-ink);
 }
 .pr-velocity-throughput-bar {
-  height: 5px;
+  height: 6px;
   border-radius: 999px;
   background: var(--surface-sunken);
   overflow: hidden;
@@ -347,7 +350,7 @@
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: var(--status-success);
+  background: var(--success-fill);
 }
 
 .pr-toolbar {

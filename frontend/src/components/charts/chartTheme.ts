@@ -6,8 +6,9 @@ import { useMemo } from 'react'
  * Colors are derived from the live AntD token so they follow the selected
  * accent color and the Light / realDark workspace theme.
  */
-const LIGHT_SERIES = ['#3b82c4', '#2f9e8f', '#d99a2b', '#8b6fc9', '#d0647a', '#4fa3c7', '#7a8ba3']
-const DARK_SERIES = ['#7fb0e8', '#5cc4b4', '#e8b85c', '#ab95e0', '#e88a9c', '#7cc3df', '#9fb0c8']
+/* Unified Ascend Tech categorical palette (mirrors utils/chartPalette.ts) */
+const LIGHT_SERIES = ['#1668dc', '#0d9488', '#4f6bed', '#d97b00', '#e02e3d', '#1496e6', '#64748b']
+const DARK_SERIES = ['#5da0ff', '#2dd4bf', '#7c9bff', '#fbbf24', '#fb6473', '#38bdf8', '#94a3b8']
 
 export interface ChartTheme {
   isDark: boolean
