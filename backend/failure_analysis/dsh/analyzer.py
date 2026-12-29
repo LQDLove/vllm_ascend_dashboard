@@ -11,7 +11,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from failure_analysis.dsh.runtime import CIAnalysisContext
+from failure_analysis.dsh.attribution import Attribution
+from failure_analysis.dsh.runtime import CI_REGRESSION_SKILL, CIAnalysisContext
 
 CICategory = Literal[
     "code",
@@ -107,9 +108,12 @@ def build_ci_dsh_prompt(context: CIAnalysisContext, *, workflow_name: str, job_n
         "success_url": context.success_url or None,
         "success_run_id": context.success_run_id,
         "success_job_id": context.success_job_id,
+        "failure_attempt": context.failure_attempt,
+        "success_attempt": context.success_attempt,
     }
     schema = CIStructuredAnalysis.model_json_schema()
     return (
+        f"请遵守 /{CI_REGRESSION_SKILL} 的取证规则。若未收到该技能正文，先用 skill 工具加载。\n"
         "请对下面这个 CI / Nightly 失败 Job 做根因分析，并用简体中文输出**高度精炼、结构化**的结论与证据。\n\n"
         "调查步骤要求：\n"
         "1. 先调用 `get_ci_job_context(target=\"failure\")` 查看 Job 步骤执行序列、失败步骤与 `head_sha`，"
@@ -123,11 +127,8 @@ def build_ci_dsh_prompt(context: CIAnalysisContext, *, workflow_name: str, job_n
         "4. **按需查看同轮次其他 Job**：当怀疑是环境故障、镜像/依赖问题或 workflow 整体异常时，"
         "调用 `list_ci_run_jobs(target=\"failure\")` 判断同轮次其他用例是否大面积在相同步骤失败，还是仅当前用例单独失败。\n"
         "5. 若需了解用例配置，可调用 `get_nightly_case_config()`。\n"
-        "6. **定位引入 PR**：只要问题可能与代码、用例或 workflow/脚本改动有关（包括 `code`、`test_case`、`version_compatibility`，"
-        "以及由 PR 改动引发的 `workflow_execution`），且存在成功基线（`success_job_id`），"
-        "请调用 `get_ci_job_context(target=\"success\")` 获取基线 `head_sha`，"
-        "并通过 `read_ci_repository`（`compare` / `associated_prs` / `pr_files` / `file`）定位疑似引入问题的 PR 与代码变更。\n"
-        "7. 所有结论必须以工具查到的真实日志/Artifact/代码为依据，严禁编造 URL、行号、文件名或 PR 编号；证据不足时归类为 `unclassified`。\n\n"
+        "6. 按 Nightly 归因规则验证成功日志、全部差异及实际执行的改动。无基线时正向分析。\n"
+        "7. 所有结论必须以工具查到的真实日志/Artifact/代码为依据。故障分类与 PR 归因独立；未找到 PR 不影响已查明的故障分类。\n\n"
         "问题分类定义（必须从以下 6 类中选择主分类 `category`）：\n"
         "1. `code`（代码问题）：业务代码（vllm / vllm-ascend 等）逻辑缺陷、算子/模型/精度/性能回归或运行崩溃。\n"
         "2. `version_compatibility`（版本配套问题）：vllm / vllm-ascend / CANN / torch / torch_npu / 第三方依赖版本不配套或接口变更导致的失败。\n"
@@ -148,18 +149,18 @@ def build_ci_dsh_prompt(context: CIAnalysisContext, *, workflow_name: str, job_n
         "- `ci_issue_reason`：≤ 40 字的一句话说明判定依据（如 `未走到用例测试步骤，在环境准备阶段失败` 或 `已进入 Run Pytest，属模型精度回归，非 CI 问题`）。\n\n"
         "表达与结构化约束（非常重要，严禁输出长段文字墙，必须说人话、简短直白）：\n"
         "- **通俗易懂原则**：`headline`、`direct_cause`、`summary`、`candidate_prs[].reason` 和 `suggestions` 必须用日常研发一看就懂的简短中文说清「哪里坏了、为什么坏、怎么处理」；**不要**把内部函数调用链（如 `foo→bar(flag=True)`）、未翻译解释的大段英文报错或晦涩 Git 术语简写塞进结论，也不要在不同字段里车轱辘话重复同一意思；具体异常名、调用栈和文件行号统一放到 `error_signal` 或 `evidence` 中。\n"
-        "- `headline`：超精炼的 **1 句短结论**（≤ 30 字），直接给出定性结论（如 `节点缺少本地模型缓存导致离线启动失败`、`由 PR #12345 引入的精度回归`、`Runner 磁盘空间不足导致启动失败`）；**严禁**写入 40 位 SHA、相差提交数或“失败步骤为 xxx”等细节（这些单独放在下方字段）。\n"
-        "- `comparisons`：每个代码仓的对比项中尽量填写 `commit_count`（相差提交数整数），前端会展示在「代码对比」行旁边。\n"
-        "- `pr_verdict`：引入 PR 定位结论：`confirmed`（有直接证据锁定引入 PR）/ `suspected`（有首要怀疑 PR 但需复跑或 bisect 验证）/ `inconclusive`（存在提交区间差异但无法锁定单个 PR）/ `not_applicable`（非代码改动引起）。\n"
-        "- `culprit_pr_url`：当 `pr_verdict` 为 `confirmed` 或 `suspected` 时，填写最核心的那个 PR 的完整 GitHub URL；否则留空。\n"
+        "- `headline`：≤30 字，只描述故障机制，不填 PR 编号、提交或步骤。\n"
+        "- `comparisons`：准确列出核实的仓库、完整 SHA 和 total_commits，未知数量填 null。\n"
+        "- `pr_verdict`：confirmed 仅限唯一直接证据，suspected 为仍需验证的线索，inconclusive 为无法归因，not_applicable 为非代码原因。\n"
+        "- `culprit_pr_url`：仅 confirmed 填唯一已证实的 GitHub PR 地址；其他状态必须为空。\n"
         "- `direct_cause`：1 句话**失败直接原因**（≤ 70 字），写清直接触发失败的报错或指标异常（例如：`AISBench gsm8k-lite 精度 90.62 低于下限 93，较基线 96.88 下降 6.25%`）。\n"
         "- `failed_step`：失败的 CI 步骤名称（简短原文，如 `Run Pytest (YAML-driven)`）。\n"
         "- `error_signal`：最关键的 1 条报错信息或异常（≤ 80 字）。\n"
         "- `summary`：与 `headline` 一致或略作补充的 1~2 句简短摘要（≤ 100 字）；`key_findings` 留空数组即可，无需重复展开。\n"
-        "- `candidate_prs`：仅列最相关的 1~3 个 PR，拆出 `title`、`confidence`（high/medium/low）、`reason`（≤ 70 字）、`caveat`（存疑点，≤ 70 字）。\n"
+        "- `candidate_prs`：默认 []，只保留经失败日志与具体补丁交叉验证的线索（0~2 条）。每条按技能要求附独立 evidence。\n"
         "- `suggestions`：1~3 条**真正可执行的具体处理建议**数组（每条 ≤ 85 字，宁缺毋滥，不要凑条数）：\n"
         "  - **严禁套话/空话**：禁止输出「建议进一步排查」「建议开发关注」「建议复跑观察」「建议检查环境/网络」「建议加强监控或补充测试」等放之四海而皆准的废话。\n"
-        "  - **必须带出本次失败的具体抓手**：例如明确指出「临时 revert PR #xxx 并重跑 `<用例名>`」「在 `<repo>` 的 `<base_sha>..<head_sha>`（N 个提交）上对 `<pytest/用例>` 执行 git bisect」「核查 `<文件路径>` 中 `<函数/配置/门控条件>`」「核对 `<组件A 版本>` 与 `<组件B 版本>` 配套并升级/回退 `<具体包>`」「修复 `.github/workflows/<文件>` 的 `<步骤/参数>` 或联系 CI 运维处理 `<Runner/环境具体异常>`」。\n"
+        "  - 根据已证实的现场给出最小验证、修复或补证动作；不要针对未证实的 PR 建议回退。\n"
         "  - 若确实证据不足，仅给 1 条具体的补齐证据动作（如开启何种日志/重跑保留何种 Artifact），严禁编造或凑数。\n"
         "- `evidence`：精选 3~6 条最核心证据即可，每条 `detail` ≤ 80 字；来自 Artifact 的证据将 `kind` 设为 `artifact`。\n\n"
         "最终请**只返回一个符合下方 JSON Schema 的 JSON 对象**（可用 ```json 代码块包裹）：\n"
@@ -256,12 +257,80 @@ def parse_ci_dsh_output(raw: str) -> tuple[CIStructuredAnalysis, bool]:
     )
 
 
+_PR_REFERENCE = re.compile(
+    r"(?<![a-z])(?:pr|pull request)\s*[:：#]?\s*\d+|github\.com/[^/\s]+/[^/\s]+/pull/\d+"
+    r"|(?:回退|回滚|引入|撤销|revert)\s*#\d+", re.I,
+)
+
+
+def _omit_unconfirmed_claims(result: CIStructuredAnalysis) -> None:
+    """Keep attribution in its own fields. Never rewrite raw log excerpts or evidence."""
+    def clean(text: str) -> str:
+        sentences = re.split(r"(?<=[。！？；\n])|(?<=\.)(?=\s)", text)
+        return "".join(s for s in sentences if not _PR_REFERENCE.search(s)).strip()
+
+    result.direct_cause = clean(result.direct_cause)
+    result.summary = clean(result.summary)
+    result.headline = clean(result.headline) or result.direct_cause or result.summary[:120] or "引入原因尚未核实"
+    result.summary = result.summary or result.headline
+    result.ci_issue_reason = clean(result.ci_issue_reason)
+    result.key_findings = [text for s in result.key_findings if (text := clean(s))]
+    result.suggestions = [text for s in result.suggestions if (text := clean(s))]
+    result.suggestion = clean(result.suggestion)
+
+
+def _check_attribution(result: CIStructuredAnalysis, facts: Attribution) -> None:
+    # The model may count only one page or accidentally mix upstream and Ascend SHAs.
+    result.comparisons = [
+        CIComparisonItem(
+            repository=repo, successful_sha=interval.base, failed_sha=interval.head,
+            commit_count=interval.total,
+        )
+        for repo, interval in facts.comparisons.items()
+        if interval.base != interval.head
+    ]
+    for repo, interval in facts.comparisons.items():
+        if interval.head != interval.base and not interval.complete:
+            result.missing_information.append(f"{repo} 未完整核对成功与失败版本间的提交，不能据此归因")
+
+    verdict = result.pr_verdict
+    if facts.context.success_job_id and not facts.success and verdict != "not_applicable":
+        result.missing_information.append("尚未从同分支成功 Job 日志确认用例实际通过，不作为回归基线")
+    explicit = result.culprit_pr_url.strip().rstrip("/")
+    result.culprit_pr_url = ""
+    if verdict == "not_applicable":
+        result.candidate_prs = []
+        return
+    leads: dict[str, CICandidatePRItem] = {}
+    validated = False
+    for item in result.candidate_prs:
+        eligible, direct = facts.check(item)
+        if not eligible:
+            continue
+        url = item.url.strip().rstrip("/")
+        if url not in leads:
+            leads[url] = item
+            validated |= direct and url == explicit
+    confirmed = verdict == "confirmed" and validated and len(leads) == 1
+    if confirmed:
+        result.culprit_pr_url = explicit
+    elif verdict == "confirmed":
+        result.missing_information.append("引入 PR 缺少唯一且可核验的因果证据，仅保留已核实的故障信息")
+    if not confirmed:
+        result.pr_verdict = "suspected" if leads and verdict != "inconclusive" else "inconclusive"
+    result.candidate_prs = sorted(leads.values(), key=lambda p: p.confidence != "high")[:2]
+
+
 def build_storage_payload(result: CIStructuredAnalysis, *, context: CIAnalysisContext) -> dict[str, Any]:
     """Build JSON payload persisted into ``JobFailureAnalysis.evidence_ledger``."""
+    facts = Attribution(context)
+    _check_attribution(result, facts)
+    if result.pr_verdict != "confirmed":
+        _omit_unconfirmed_claims(result)
     return {
         "schema_version": "ci-dsh-v2",
         "failure_url": context.failure_url,
-        "success_url": context.success_url or None,
+        "success_url": (context.success_url or None) if facts.success else None,
         "case_name": context.case_name or None,
         "branch": context.branch or None,
         "hardware": context.hardware or None,
@@ -283,6 +352,7 @@ def build_storage_payload(result: CIStructuredAnalysis, *, context: CIAnalysisCo
             "missing_information": list(result.missing_information),
         },
         "localization": {
+            "attribution_checked": True,
             "comparisons": [item.model_dump() for item in result.comparisons],
             "candidate_prs": [item.model_dump() for item in result.candidate_prs],
         }

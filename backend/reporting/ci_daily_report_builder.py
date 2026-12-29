@@ -31,6 +31,7 @@ from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
+from failure_analysis.pr_links import PR_URL, confirmed_pr_url, github_pr_url, reported_attribution
 from infrastructure.core.config import settings
 from infrastructure.core.github_credentials import global_github_configured
 from infrastructure.persistence.models import (
@@ -157,15 +158,8 @@ def _classify_run_category(run: CIResult) -> str:
 
 
 def _extract_pr_number(url: str | None) -> int | None:
-    if not url:
-        return None
-    match = re.search(r"/pull/(\d+)", url)
-    if not match:
-        return None
-    try:
-        return int(match.group(1))
-    except ValueError:
-        return None
+    match = PR_URL.fullmatch(url) if url else None
+    return int(match[2]) if match else None
 
 
 @dataclass(frozen=True)
@@ -1691,15 +1685,16 @@ class CIDailyReportBuilder:
         )
 
         # PR 定位提取
-        pr_verdict = str(cls.get("pr_verdict") or "").strip() or None if reportable else None
-        culprit_pr_url = str(cls.get("culprit_pr_url") or "").strip() or None if reportable else None
+        pr_verdict, culprit_pr_url = reported_attribution(
+            cls.get("pr_verdict") if reportable else None, cls.get("culprit_pr_url"),
+        )
         candidate_prs: list[dict[str, Any]] = []
         raw_prs = loc.get("candidate_prs") if reportable else None
         if isinstance(raw_prs, list):
             for pr in raw_prs:
                 if not isinstance(pr, dict):
                     continue
-                url = str(pr.get("url") or "").strip()
+                url = github_pr_url(pr.get("url"))
                 if not url:
                     continue
                 title = str(pr.get("title") or "").strip()
@@ -1711,15 +1706,8 @@ class CIDailyReportBuilder:
                     "url": url,
                     "pr_number": _extract_pr_number(url),
                     "title": title,
-                    "confidence": str(pr.get("confidence") or "").strip() or "medium",
+                    "confidence": str(pr.get("confidence") or "").strip(),
                 })
-        if culprit_pr_url and not any(p["url"] == culprit_pr_url for p in candidate_prs):
-            candidate_prs.insert(0, {
-                "url": culprit_pr_url,
-                "pr_number": _extract_pr_number(culprit_pr_url),
-                "title": "",
-                "confidence": "high",
-            })
 
         # 精炼一句话核心结论
         raw_headline = str(cls.get("headline") or "").strip() if reportable else ""
@@ -2667,50 +2655,38 @@ class CIDailyReportBuilder:
                 "model_fo": entry["model_fo"],
             })
 
-        # 疑似 / 确认引入 PR 汇总
+        # 每条失败只归给已确认的 PR；候选仅补充同一 PR 的元数据，不参与计数。
         pr_agg: dict[str, dict[str, Any]] = {}
         conf_rank = {"high": 3, "medium": 2, "low": 1}
         for f in failures_data:
+            url = confirmed_pr_url(f.get("pr_verdict"), f.get("culprit_pr_url"))
+            if not url:
+                continue
             case_label = str(f.get("case_name") or f.get("job_name") or "")
-            verdict = f.get("pr_verdict")
-            culprit_url = f.get("culprit_pr_url")
-            prs = f.get("candidate_prs") or []
-            seen_urls_in_row: set[str] = set()
-            for idx, pr in enumerate(prs[:3]):
-                url = str(pr.get("url") or "").strip()
-                if not url or url in seen_urls_in_row:
-                    continue
-                seen_urls_in_row.add(url)
-                is_confirmed = bool(culprit_url and url == culprit_url and verdict == "confirmed")
-                conf = str(pr.get("confidence") or ("high" if idx == 0 else "medium")).lower()
-                entry = pr_agg.get(url)
-                if entry is None:
-                    entry = {
-                        "url": url,
-                        "pr_number": pr.get("pr_number") or _extract_pr_number(url),
-                        "title": pr.get("title") or "",
-                        "confidence": conf,
-                        "confirmed": is_confirmed,
-                        "count": 0,
-                        "cases": [],
-                    }
-                    pr_agg[url] = entry
-                entry["count"] += 1
-                if is_confirmed:
-                    entry["confirmed"] = True
-                if conf_rank.get(conf, 0) > conf_rank.get(entry["confidence"], 0):
-                    entry["confidence"] = conf
-                if not entry["title"] and pr.get("title"):
-                    entry["title"] = pr["title"]
-                if case_label and case_label not in entry["cases"]:
-                    entry["cases"].append(case_label)
+            pr = next((
+                item for item in (f.get("candidate_prs") or [])
+                if isinstance(item, dict) and github_pr_url(item.get("url")) == url
+            ), {})
+            conf = str(pr.get("confidence") or "").strip().lower()
+            pr_entry = pr_agg.setdefault(url, {
+                "url": url,
+                "pr_number": _extract_pr_number(url),
+                "title": "",
+                "confidence": "",
+                "confirmed": True,
+                "count": 0,
+                "cases": [],
+            })
+            pr_entry["count"] += 1
+            if conf_rank.get(conf, 0) > conf_rank.get(pr_entry["confidence"], 0):
+                pr_entry["confidence"] = conf
+            if not pr_entry["title"] and pr.get("title"):
+                pr_entry["title"] = pr["title"]
+            if case_label and case_label not in pr_entry["cases"]:
+                pr_entry["cases"].append(case_label)
         top_culprit_prs = sorted(
             pr_agg.values(),
-            key=lambda p: (
-                1 if p["confirmed"] else 0,
-                p["count"],
-                conf_rank.get(p["confidence"], 0),
-            ),
+            key=lambda p: (p["count"], conf_rank.get(p["confidence"], 0)),
             reverse=True,
         )[:8]
 

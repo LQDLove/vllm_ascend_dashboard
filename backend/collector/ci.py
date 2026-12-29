@@ -63,7 +63,7 @@ from tooling.ci_version_snapshot import (
     parse_ci_version_snapshot,
     version_snapshot_step_name,
 )
-from tooling.workflow_rules import matches_workflow_policy
+from tooling.workflow_rules import is_pr_nightly_dispatch, matches_workflow_policy
 
 logger = logging.getLogger(__name__)
 
@@ -217,66 +217,7 @@ class CICollector:
         temporary_manifest.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(temporary_manifest, manifest_path)
 
-    @staticmethod
-    def _is_pr_nightly_dispatch(
-        run: dict[str, Any],
-        jobs: list[dict[str, Any]] | None = None,
-    ) -> bool:
-        """Identify a Nightly run dispatched by ``/nightly pr``."""
-        if run.get("event") != "workflow_dispatch":
-            return False
-
-        input_sources: list[dict[str, Any]] = []
-        for key in ("inputs", "workflow_dispatch_inputs", "dispatch_inputs"):
-            value = run.get(key)
-            if isinstance(value, dict):
-                input_sources.append(value)
-        workflow_dispatch = run.get("workflow_dispatch")
-        if isinstance(workflow_dispatch, dict) and isinstance(workflow_dispatch.get("inputs"), dict):
-            input_sources.append(workflow_dispatch["inputs"])
-
-        for inputs in input_sources:
-            if str(inputs.get("vllm_ascend_ref") or "").strip():
-                return True
-            if str(inputs.get("request_id") or "").strip():
-                return True
-
-        # The shared Nightly workflow exposes these conditional steps only when
-        # ``vllm_ascend_ref``/``request_id`` is set by ``/nightly pr``.  The
-        # workflow-run response does not include dispatch inputs, so inspect
-        # the jobs response as a second source of truth.  Keep this list in
-        # sync with the PR-only steps in the reusable Nightly workflows; a
-        # successful or cancelled PR-only step is evidence that the run is a
-        # PR run, while a skipped or not-yet-started step is present in normal
-        # Nightly runs too.
-        pr_only_step_markers = (
-            "checkout pr code",
-            "uninstall vlm vllm-ascend and remove code (if pr test)",
-            "uninstall vllm and remove code (if pr test)",
-            "checkout vllm-project/vllm-ascend repo",
-            "move code to /vllm-workspace",
-            "install vllm-project/vllm-ascend",
-        )
-        # Only inspect jobs that represent an actual test case. Aggregate
-        # setup/build jobs can contain the same conditional step names or be
-        # skipped for reasons unrelated to ``/nightly pr``.
-        test_job_markers = ("single-node", "double-node", "multi-node")
-        for job in jobs or []:
-            job_name = str(job.get("name") or "").strip().casefold()
-            if not any(marker in job_name for marker in test_job_markers):
-                continue
-            if job.get("conclusion") == "skipped":
-                continue
-
-            for step in job.get("steps") or []:
-                name = str(step.get("name") or "").strip().casefold()
-                if (
-                    any(name == marker or name.startswith(f"{marker} ") for marker in pr_only_step_markers)
-                    and step.get("conclusion") not in (None, "skipped")
-                ):
-                    return True
-
-        return False
+    _is_pr_nightly_dispatch = staticmethod(is_pr_nightly_dispatch)
 
     async def _persist_progress(self, progress: Any) -> None:
         """Persist progress for callers running in a separate process."""

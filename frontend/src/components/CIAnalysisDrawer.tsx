@@ -33,9 +33,8 @@ import { responseErrorText } from '../utils/requestError'
 import {
   CATEGORY_MAP,
   CONFIDENCE_MAP,
-  derivePRView,
+  derivePRDetails,
   deriveStructuredConclusion,
-  parsePrLink,
   type StructuredPayload,
 } from './ciAnalysisHelpers'
 import {
@@ -138,6 +137,38 @@ export const CIAnalysisDrawer: React.FC<CIAnalysisDrawerProps> = ({
     : null
 
   const secondaryPanels: Array<{ key: string; label: string; children: ReactNode }> = []
+  const { confirmedEvidence, leads } = derivePRDetails(conclusion?.prSummary ?? null, localization)
+  if (confirmedEvidence.length) {
+    secondaryPanels.push({
+      key: 'pr-evidence',
+      label: `引入 PR 的证据（${confirmedEvidence.length}）`,
+      children: <EvidenceTable items={confirmedEvidence} />,
+    })
+  }
+  if (leads.length) {
+    secondaryPanels.push({
+      key: 'pr-leads',
+      label: '排查线索（未证实）',
+      children: (
+        <div className="ci-pr-card-list">
+          {leads.map(pr => (
+            <section key={pr.url} className="ci-pr-card">
+              <div className="ci-pr-card-header">
+                <a href={pr.url} target="_blank" rel="noreferrer">
+                  {pr.repo} #{pr.number} ↗
+                </a>
+                <Tag color={CONFIDENCE_MAP[pr.confidence].color}>{CONFIDENCE_MAP[pr.confidence].label}</Tag>
+              </div>
+              {pr.title && <strong className="ci-pr-card-title">{renderInlineCode(pr.title)}</strong>}
+              <div>{renderInlineCode(pr.reason)}</div>
+              {pr.caveat && <div className="ci-pr-caveat">存疑点：{pr.caveat}</div>}
+              <EvidenceTable items={pr.evidence} />
+            </section>
+          ))}
+        </div>
+      ),
+    })
+  }
   if (classification?.evidence && classification.evidence.length > 0) {
     secondaryPanels.push({
       key: 'evidence',
@@ -299,13 +330,8 @@ export const CIAnalysisDrawer: React.FC<CIAnalysisDrawerProps> = ({
                                 rel="noreferrer"
                                 style={{ fontWeight: 500 }}
                               >
-                                {conclusion.prSummary.prNumber ? `PR #${conclusion.prSummary.prNumber} ↗` : '查看 PR ↗'}
+                                PR #{conclusion.prSummary.prNumber} ↗
                               </a>
-                            )}
-                            {conclusion.prSummary.note && (
-                              <Text type="secondary" style={{ fontSize: 12 }}>
-                                {conclusion.prSummary.note}
-                              </Text>
                             )}
                           </Space>
                         </dd>
@@ -344,95 +370,7 @@ export const CIAnalysisDrawer: React.FC<CIAnalysisDrawerProps> = ({
                 )}
               </section>
 
-              {/* 2. 疑似引入 PR */}
-              {localization?.candidate_prs && localization.candidate_prs.length > 0 && (
-                <section className="ci-section-card">
-                  <h4 className="ci-section-card-title">
-                    疑似引入 PR（{localization.candidate_prs.length}）
-                  </h4>
-                  <div className="ci-pr-card-list">
-                    {localization.candidate_prs.map((pr, idx) => {
-                      const parsed = parsePrLink(pr.url)
-                      const view = derivePRView(pr)
-                      const confMeta = view.confidence ? CONFIDENCE_MAP[view.confidence] : null
-                      const innerPanels: Array<{ key: string; label: string; children: ReactNode }> = []
-                      if (view.caveat) {
-                        innerPanels.push({
-                          key: 'pr-caveat',
-                          label: '存疑点',
-                          children: <div className="ci-pr-caveat">{renderInlineCode(view.caveat)}</div>,
-                        })
-                      }
-                      if (pr.evidence && pr.evidence.length > 0) {
-                        innerPanels.push({
-                          key: 'pr-ev',
-                          label: `证据链（${pr.evidence.length}）`,
-                          children: <EvidenceTable items={pr.evidence} />,
-                        })
-                      }
-                      return (
-                        <div key={`${pr.url}-${idx}`} className="ci-pr-card">
-                          <div className="ci-pr-card-header">
-                            <Space size={6} wrap>
-                              {parsed ? (
-                                <Tag color="blue" style={{ marginInlineEnd: 0 }}>PR #{parsed.number}</Tag>
-                              ) : (
-                                <Tag color="blue" style={{ marginInlineEnd: 0 }}>候选 PR</Tag>
-                              )}
-                              {confMeta && (
-                                <Tag color={confMeta.color} style={{ marginInlineEnd: 0, fontSize: 11 }}>
-                                  {confMeta.label}
-                                </Tag>
-                              )}
-                              {parsed && <Text type="secondary" style={{ fontSize: 12 }}>{parsed.repo}</Text>}
-                            </Space>
-                            {/^https:\/\//i.test(pr.url || '') && (
-                              <a href={pr.url} target="_blank" rel="noreferrer" style={{ fontSize: 12 }}>
-                                查看 PR ↗
-                              </a>
-                            )}
-                          </div>
-                          {view.title && (
-                            <div className="ci-pr-card-title">{renderInlineCode(view.title)}</div>
-                          )}
-                          {(view.reason || view.points.length > 0) && (
-                            <dl className="ci-pr-kv">
-                              {view.reason && (
-                                <div className="ci-pr-kv-row">
-                                  <dt>关联原因</dt>
-                                  <dd>{renderInlineCode(view.reason)}</dd>
-                                </div>
-                              )}
-                              {view.points.length > 0 && (
-                                <div className="ci-pr-kv-row">
-                                  <dt>分析说明</dt>
-                                  <dd>
-                                    <ul className="ci-point-list is-tight">
-                                      {view.points.map((pt, pIdx) => (
-                                        <li key={pIdx}>{renderLabeledPoint(pt)}</li>
-                                      ))}
-                                    </ul>
-                                  </dd>
-                                </div>
-                              )}
-                            </dl>
-                          )}
-                          {innerPanels.length > 0 && (
-                            <Collapse
-                              size="small"
-                              ghost
-                              className="ci-inner-collapse"
-                              items={innerPanels}
-                            />
-                          )}
-                        </div>
-                      )
-                    })}
-                  </div>
-                </section>
-              )}
-
-              {/* 4. 处理建议（有序步骤） */}
+              {/* 2. 处理建议（有序步骤） */}
               {conclusion.suggestions.length > 0 && (
                 <section className="ci-section-card is-suggestion">
                   <h4 className="ci-section-card-title">处理建议</h4>
@@ -447,7 +385,7 @@ export const CIAnalysisDrawer: React.FC<CIAnalysisDrawerProps> = ({
                 </section>
               )}
 
-              {/* 5. 分类依据 & 待核实（折叠区） */}
+              {/* 3. 归因证据、排查线索及待核实项（折叠区） */}
               {secondaryPanels.length > 0 && (
                 <Collapse
                   size="small"

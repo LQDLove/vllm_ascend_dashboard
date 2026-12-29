@@ -1,3 +1,4 @@
+import type { CIEvaluationRow } from '../services/ciAgentEvaluation'
 import {
   PROBLEM_CATEGORY_MAP,
   type FailureAnalysis,
@@ -66,6 +67,7 @@ export interface StructuredPayload {
     missing_information?: string[]
   }
   localization?: {
+    attribution_checked?: boolean
     comparisons?: StructuredComparison[]
     candidate_prs?: StructuredCandidatePR[]
   } | null
@@ -104,7 +106,6 @@ export const CATEGORY_MAP: Record<string, { label: string; color: string }> = {
 export const CONFIDENCE_MAP: Record<string, { label: string; color: string }> = {
   high: { label: '高相关', color: 'volcano' },
   medium: { label: '中相关', color: 'blue' },
-  low: { label: '低相关', color: 'default' },
 }
 
 export const EVIDENCE_KINDS: Record<string, { label: string; color: string }> = {
@@ -183,7 +184,6 @@ export interface DerivedPRSummary {
   color: string
   prUrl: string
   prNumber: string | null
-  note: string
 }
 
 export interface DerivedConclusion {
@@ -198,113 +198,105 @@ export interface DerivedConclusion {
 }
 
 const CONCLUSION_SENTENCE_RE = /(?:因此判定|综上(?:所述)?|判定为|归因为|最终结论|结论[：:为是]|属于.+?(?:问题|回归|异常|故障))/
-const UNCERTAIN_PR_RE = /(?:无法.+?定位|未获证据证实|暂未锁定|仍需\s*bisect|无法确认具体引入|不能确定单个)/
 const DIRECT_CAUSE_SENTENCE_RE = /^(?:根因(?:是|为)|直接原因(?:是|为)|报错(?:为|是))/
 const SYMPTOM_STEP_SENTENCE_RE = /^失败步骤(?:为|是)/
 
-export function parsePrLink(url: string): { repo: string; number: string } | null {
-  const match = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/([0-9]+)/i.exec(url || '')
-  return match ? { repo: match[1], number: match[2] } : null
+function parsePrLink(url?: string | null) {
+  if (typeof url !== 'string') return null
+  const match = /^https:\/\/github\.com\/([a-z0-9][a-z0-9-]*)\/([a-z0-9_.-]+)\/pull\/([1-9]\d*)\/?$/i.exec(url.trim())
+  if (!match || match[2] === '.' || match[2] === '..') return null
+  const repo = `${match[1]}/${match[2]}`
+  return { repo, number: match[3], url: `https://github.com/${repo}/pull/${match[3]}` }
+}
+
+// Neither candidate order nor confidence is a verdict, including in older reports.
+export function confirmedPrLink(verdict?: string | null, url?: string | null) {
+  return verdict === 'confirmed' ? parsePrLink(url) : null
+}
+
+export function isUnlocatedCodeIssue(
+  row: Pick<CIEvaluationRow, 'problem_category' | 'secondary_categories' | 'outcome' | 'pr_verdict' | 'culprit_pr_url'>,
+) {
+  const codeIssue = [row.problem_category, ...(row.secondary_categories || [])].some(
+    category => category?.trim() === 'code' || category?.trim() === '代码问题',
+  )
+  return codeIssue && (row.outcome === 'unlocated' || !confirmedPrLink(row.pr_verdict, row.culprit_pr_url))
 }
 
 export function derivePRSummary(
-  classification: StructuredPayload['classification'] | undefined,
-  localization: StructuredPayload['localization'] | undefined,
-  rawSummary: string,
+  classification: StructuredPayload['classification'],
+  localization?: StructuredPayload['localization'],
 ): DerivedPRSummary | null {
-  const category = classification?.category || ''
-  const secondaryCategories = classification?.secondary_categories || []
-  const isCodeRelated = category === 'code'
-    || category === 'version_compatibility'
-    || category === 'test_case'
-    || secondaryCategories.includes('code')
-    || secondaryCategories.includes('test_case')
-  const candidatePrs = localization?.candidate_prs || []
-  const topPr = candidatePrs[0]
-  const explicitUrl = (classification?.culprit_pr_url || '').trim()
-  const targetUrl = explicitUrl || topPr?.url || ''
-  const parsed = targetUrl ? parsePrLink(targetUrl) : null
-  const explicitVerdict = classification?.pr_verdict
-
-  if (explicitVerdict === 'not_applicable' || (category === 'environment' && !isCodeRelated && !targetUrl)) {
-    return {
-      verdict: 'not_applicable',
-      label: '非代码改动引入',
-      color: 'default',
-      prUrl: '',
-      prNumber: null,
-      note: category === 'workflow_execution' ? '属于 workflow 执行异常' : '属于环境/基础设施原因',
-    }
+  if (!classification) return null
+  const { category, secondary_categories = [], pr_verdict: verdict, culprit_pr_url: url } = classification
+  const isCodeRelated = [category, ...secondary_categories].some(
+    key => ['code', 'version_compatibility', 'test_case'].includes(key),
+  )
+  const noLink = { prUrl: '', prNumber: null, color: 'default' }
+  if (verdict === 'not_applicable' || (!verdict && category === 'environment' && !isCodeRelated)) {
+    return { ...noLink, verdict: 'not_applicable', label: '不适用' }
   }
-
-  if (explicitVerdict === 'confirmed') {
+  const confirmed = confirmedPrLink(verdict, url)
+  if (confirmed) {
     return {
       verdict: 'confirmed',
-      label: '已锁定引入 PR',
-      color: 'error',
-      prUrl: targetUrl,
-      prNumber: parsed?.number || null,
-      note: '',
+      label: '已确认',
+      color: 'blue',
+      prUrl: confirmed.url,
+      prNumber: confirmed.number,
     }
   }
-
-  if (explicitVerdict === 'suspected') {
-    return {
-      verdict: 'suspected',
-      label: '未锁定 · 首要疑似',
-      color: 'warning',
-      prUrl: targetUrl,
-      prNumber: parsed?.number || null,
-      note: '需 bisect / revert 复跑验证',
-    }
+  if (verdict === 'suspected') {
+    return { ...noLink, verdict, label: '未证实' }
   }
-
-  if (explicitVerdict === 'inconclusive') {
-    return {
-      verdict: 'inconclusive',
-      label: '暂未锁定引入 PR',
-      color: 'warning',
-      prUrl: targetUrl,
-      prNumber: parsed?.number || null,
-      note: targetUrl ? '需 bisect 确认具体引入提交' : '现有证据不足以定位单个 PR',
-    }
-  }
-
-  // Legacy v1 heuristic: inspect candidate_prs and summary uncertainty wording
-  if (candidatePrs.length > 0) {
-    const combinedText = `${rawSummary} ${topPr?.detail || ''}`
-    const isUncertain = UNCERTAIN_PR_RE.test(combinedText) || topPr?.confidence === 'low'
-    if (isUncertain) {
-      return {
-        verdict: 'suspected',
-        label: '暂未锁定 · 首要疑似',
-        color: 'warning',
-        prUrl: targetUrl,
-        prNumber: parsed?.number || null,
-        note: '静态分析未证实，需 bisect / revert 复跑确认',
-      }
-    }
-    return {
-      verdict: 'confirmed',
-      label: '高度疑似引入 PR',
-      color: 'volcano',
-      prUrl: targetUrl,
-      prNumber: parsed?.number || null,
-      note: '',
-    }
-  }
-
-  if (isCodeRelated) {
-    return {
-      verdict: 'inconclusive',
-      label: '暂未锁定引入 PR',
-      color: 'default',
-      prUrl: '',
-      prNumber: null,
-      note: '未识别出明确候选 PR',
-    }
+  if (verdict || isCodeRelated || localization?.candidate_prs?.length) {
+    return { ...noLink, verdict: 'inconclusive', label: '证据不足' }
   }
   return null
+}
+
+interface PRLead {
+  repo: string
+  number: string
+  url: string
+  title?: string
+  confidence: 'high' | 'medium'
+  reason: string
+  caveat?: string
+  evidence: StructuredEvidence[]
+}
+
+export function derivePRDetails(summary: DerivedPRSummary | null, localization?: StructuredPayload['localization']) {
+  const confirmedEvidence: StructuredEvidence[] = []
+  const leads: PRLead[] = []
+  const candidates = localization?.candidate_prs
+  if (!summary || summary.verdict === 'not_applicable' || !Array.isArray(candidates)) {
+    return { confirmedEvidence, leads }
+  }
+  for (const candidate of candidates) {
+    const pr = parsePrLink(candidate?.url)
+    if (!pr || !Array.isArray(candidate.evidence)) continue
+    const evidence = candidate.evidence.filter(item => typeof item?.detail === 'string' && item.detail.trim())
+    if (!evidence.length) continue
+    if (summary.verdict === 'confirmed') {
+      if (pr.url.toLowerCase() === summary.prUrl.toLowerCase()) {
+        confirmedEvidence.push(...evidence)
+        break
+      }
+      continue
+    }
+    // Old ledgers may contain keyword matches without a checked link to the failure.
+    if (localization?.attribution_checked !== true
+      || (candidate.confidence !== 'high' && candidate.confidence !== 'medium')
+      || typeof candidate.reason !== 'string' || !candidate.reason.trim()
+      || leads.some(lead => lead.url.toLowerCase() === pr.url.toLowerCase())) continue
+    leads.push({
+      ...pr, evidence, confidence: candidate.confidence, reason: candidate.reason.trim(),
+      title: candidate.title, caveat: candidate.caveat,
+    })
+    if (leads.length === 2) break
+  }
+  return { confirmedEvidence, leads }
 }
 
 const VERBOSE_COMMIT_TAIL_RE = /[：:]\s*[^。]*?(?:[0-9a-f]{12,40}|相差\s*\d+\s*个提交|代码版本)[^。]*[。.]?$/i
@@ -415,7 +407,7 @@ export function deriveStructuredConclusion(
 
   const commitDiffBySha = extractCommitDiffMap(`${headline} ${rawSummary}`, localization?.comparisons)
   headline = cleanHeadline(headline)
-  const prSummary = derivePRSummary(classification, localization, rawSummary)
+  const prSummary = derivePRSummary(classification, localization)
 
   const rawSuggestionList = (ledger?.suggestions || []).map((s) => s.trim()).filter(Boolean)
   const rawSuggestionText = (ledger?.suggestion || analysis.improvement_measures_summary || '').trim()
@@ -432,52 +424,6 @@ export function deriveStructuredConclusion(
     commitDiffBySha,
     rawSummary,
     suggestions,
-  }
-}
-
-export interface DerivedPRView {
-  title: string
-  confidence: string | null
-  reason: string
-  caveat: string
-  points: string[]
-}
-
-export function derivePRView(pr: StructuredCandidatePR): DerivedPRView {
-  if (pr.title || pr.reason || pr.caveat) {
-    return {
-      title: (pr.title || '').trim(),
-      confidence: pr.confidence || null,
-      reason: (pr.reason || '').trim(),
-      caveat: (pr.caveat || '').trim(),
-      points: [],
-    }
-  }
-  const detail = (pr.detail || '').trim()
-  if (!detail) {
-    return { title: '', confidence: pr.confidence || null, reason: '', caveat: '', points: [] }
-  }
-  const parts = splitSentencesToPoints(detail)
-  const first = parts[0] || ''
-  const looksLikeTitle = /^\[[^\]]+\]/.test(first) || first.includes('（提交')
-  const title = looksLikeTitle ? first.replace(/（提交\s*[0-9a-f]{7,40}）[。.]?$/i, '').replace(/[。.]$/, '').trim() : ''
-  const rest = looksLikeTitle ? parts.slice(1) : parts
-
-  let caveat = ''
-  const points: string[] = []
-  for (const item of rest) {
-    if (/^(?:结论|但静态|但需|存疑|未证实)/.test(item) && !caveat) {
-      caveat = item.replace(/^结论[：:]\s*/, '')
-    } else {
-      points.push(item)
-    }
-  }
-  return {
-    title,
-    confidence: pr.confidence || null,
-    reason: '',
-    caveat,
-    points,
   }
 }
 

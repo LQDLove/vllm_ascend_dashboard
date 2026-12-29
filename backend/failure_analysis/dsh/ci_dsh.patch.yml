@@ -16,6 +16,7 @@
         env:
           PYTHONPATH: !!js process.env.CI_DSH_TOOL_PYTHONPATH
           CI_DSH_CONTEXT_JSON: !!js process.env.CI_DSH_CONTEXT_JSON
+          CI_DSH_EVIDENCE_FILE: !!js process.env.CI_DSH_EVIDENCE_FILE
           DATABASE_URL: !!js process.env.DATABASE_URL
           JWT_SECRET: !!js process.env.JWT_SECRET
           KUBECONFIG_ENCRYPTION_KEY: !!js "process.env.KUBECONFIG_ENCRYPTION_KEY || ''"
@@ -54,8 +55,16 @@
   disabled: true
 - id: tool-agent-team
   disabled: true
-- id: tool-skill
+# Only the reviewed Nightly skill ships in this catalog. Never load workspace/user skills.
+- id: skill-filesystem
+  config:
+    includeDefaultRoots: false
+    customSkillDirs:
+      - !!js process.env.CI_DSH_SKILLS_DIR
+- id: skill-office
   disabled: true
+- id: tool-skill
+  disabled: false
 - id: tool-jobs
   disabled: true
 - id: tool-office

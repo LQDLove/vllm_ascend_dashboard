@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import String, and_, cast, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from failure_analysis.pr_links import github_pr_url, reported_attribution
 from infrastructure.core.config import settings
 from infrastructure.persistence.models import (
     CIAnalysisEvaluation,
@@ -44,9 +45,9 @@ def evaluate_ci_analysis_outcome(row: CIAnalysisEvaluation) -> tuple[str, str | 
     """Classify an evaluation row into (outcome, unlocated_reason).
 
     Business rules:
-    1. Analysis failed / returned '未能分类' / '代码问题' with 0 localized PRs
+    1. Analysis failed / returned '未能分类' / '代码问题' without a confirmed PR link
        -> 'unlocated' (inherently counts as failed in accuracy calculation).
-    2. '代码问题' (with localized PRs) -> ONLY 'accurate' when BOTH
+    2. '代码问题' (with a confirmed PR link) -> ONLY 'accurate' when BOTH
        classification == 'bingo' AND localization == 'bingo'; any 'garbage'
        means 'inaccurate'; otherwise 'pending'.
     3. Other categories -> 'garbage' on classification/localization means
@@ -54,15 +55,14 @@ def evaluate_ci_analysis_outcome(row: CIAnalysisEvaluation) -> tuple[str, str | 
     """
     cat = (row.problem_category or "").strip()
     secondary = row.secondary_categories if isinstance(row.secondary_categories, list) else []
-    candidate_prs = row.candidate_prs if isinstance(row.candidate_prs, list) else []
 
     if not row.has_classification or cat in _UNCLASSIFIED_CATEGORY_NAMES:
         reason = "分析失败" if not row.has_classification else "未能分类"
         return ("unlocated", reason)
 
     is_code = _is_code_issue_row(cat, secondary)
-    has_pr = bool((row.culprit_pr_url or "").strip() or candidate_prs)
-    if is_code and not has_pr:
+    _, culprit_url = reported_attribution(row.pr_verdict, row.culprit_pr_url)
+    if is_code and not culprit_url:
         return ("unlocated", "代码问题未定位到具体 PR")
 
     if row.classification == "garbage" or row.localization == "garbage":
@@ -187,7 +187,7 @@ def _extract_analysis_snapshot(analysis: JobFailureAnalysis) -> dict[str, Any]:
         for pr in raw_prs:
             if not isinstance(pr, dict):
                 continue
-            url = str(pr.get("url") or "").strip()
+            url = github_pr_url(pr.get("url"))
             if not url:
                 continue
             candidate_prs.append(
@@ -198,12 +198,10 @@ def _extract_analysis_snapshot(analysis: JobFailureAnalysis) -> dict[str, Any]:
                 }
             )
 
-    pr_verdict = str(cls.get("pr_verdict") or "").strip() or None
-    culprit_pr_url = str(cls.get("culprit_pr_url") or "").strip() or None
-    if culprit_pr_url and not any(pr["url"] == culprit_pr_url for pr in candidate_prs):
-        candidate_prs.insert(0, {"url": culprit_pr_url, "title": "", "confidence": "high"})
-
     is_failed_run = (getattr(analysis, "analysis_status", None) or "").lower() == "failed"
+    pr_verdict, culprit_pr_url = reported_attribution(
+        None if is_failed_run else cls.get("pr_verdict"), cls.get("culprit_pr_url"),
+    )
     raw_category = getattr(analysis, "problem_category", None)
     problem_category = None if is_failed_run else ((raw_category or "").strip() or None)
     has_classification = bool(
@@ -406,6 +404,7 @@ async def list_ci_evaluations(
     for row in rows:
         secondary = row.secondary_categories if isinstance(row.secondary_categories, list) else []
         candidate_prs = row.candidate_prs if isinstance(row.candidate_prs, list) else []
+        pr_verdict, culprit_pr_url = reported_attribution(row.pr_verdict, row.culprit_pr_url)
         outcome, unlocated_reason = evaluate_ci_analysis_outcome(row)
         items.append(
             {
@@ -427,8 +426,8 @@ async def list_ci_evaluations(
                 "problem_category": row.problem_category,
                 "secondary_categories": secondary,
                 "headline": row.headline or "",
-                "pr_verdict": row.pr_verdict,
-                "culprit_pr_url": row.culprit_pr_url,
+                "pr_verdict": pr_verdict,
+                "culprit_pr_url": culprit_pr_url,
                 "candidate_prs": candidate_prs,
                 "has_classification": bool(row.has_classification),
                 "has_localization": bool(row.has_localization),
