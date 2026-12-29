@@ -4,7 +4,7 @@ import { Tabs, Table, Statistic, Row, Col, Tag, Empty, Typography, Select, messa
 import type { ColumnsType } from 'antd/es/table'
 import { LoadingState, RefreshProgress } from '../components/LoadingFeedback'
 import { usePermissions } from '../hooks/usePermissions'
-import { CodeOutlined, DownloadOutlined, SyncOutlined, ArrowRightOutlined, ThunderboltOutlined, FileTextOutlined, FunctionOutlined, BarsOutlined, GithubOutlined, LinkOutlined } from '@ant-design/icons'
+import { DownloadOutlined, SyncOutlined, ArrowRightOutlined, ThunderboltOutlined, FileTextOutlined, FunctionOutlined, BarsOutlined, GithubOutlined, LinkOutlined } from '@ant-design/icons'
 import {
   RadarChart, Radar, PolarGrid, PolarAngleAxis, PolarRadiusAxis,
   ResponsiveContainer, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, Legend,
@@ -28,7 +28,7 @@ import {
 } from '../components/charts/chartTheme'
 import './CodeMetricsBoard.css'
 
-const { Title, Text, Paragraph } = Typography
+const { Text, Paragraph } = Typography
 
 const COMPARE_METRIC_LABELS: Record<string, string> = {
   total_loc: '代码行数',
@@ -1916,40 +1916,10 @@ function CodeMetricsBoard() {
     { key: 'ci-correlation', label: 'CI 关联', children: activeTab === 'ci-correlation' ? renderCICorrelationTab() : null },
   ]
 
+  const canExport = can('code.export')
+
   return (
     <div className="cm-page ws-container-scope ws-stack">
-      <div className="cm-page-header">
-        <div className="cm-page-header-left">
-          <Title level={3} style={{ margin: 0 }}>
-            <CodeOutlined className="cm-title-icon" />
-            代码度量看板
-          </Title>
-          <Text type="secondary">vllm-ascend 仓库代码质量量化度量 — 圈复杂度 / 重复率 / 技术债务</Text>
-        </div>
-        <div className="cm-page-header-actions">
-          {canSync && <Button icon={<ThunderboltOutlined />} loading={triggering} onClick={async () => {
-            setTriggering(true)
-            try {
-              const r = await triggerCollection('main')
-              if (r.status === 'triggered') message.success('采集任务已触发')
-              else message.warning(r.message || '触发失败')
-            } catch { message.error('触发失败') }
-            finally { setTriggering(false) }
-          }}>手动采集</Button>}
-          {can('code.export') && <Button icon={<DownloadOutlined />} onClick={async () => {
-            try {
-              const blob = await exportMetrics('csv', period)
-              const url = URL.createObjectURL(blob)
-              const a = document.createElement('a')
-              a.href = url
-              a.download = 'code_metrics.csv'
-              a.click()
-              URL.revokeObjectURL(url)
-              message.success('导出成功')
-            } catch { message.error('导出失败') }
-          }}>导出 CSV</Button>}
-        </div>
-      </div>
       {alerts.length > 0 && (
         <Alert
           message={`代码度量告警 (${alerts.length})`}
@@ -1967,7 +1937,41 @@ function CodeMetricsBoard() {
           showIcon
         />
       )}
-      <Tabs className="workspace-tabs" activeKey={activeTab} onChange={setActiveTab} items={tabItems} />
+      <Tabs
+        className="workspace-tabs"
+        activeKey={activeTab}
+        onChange={setActiveTab}
+        items={tabItems}
+        tabBarExtraContent={(canSync || canExport) ? (
+          <Space size={8}>
+            {canSync && (
+              <Button icon={<ThunderboltOutlined />} loading={triggering} onClick={async () => {
+                setTriggering(true)
+                try {
+                  const r = await triggerCollection('main')
+                  if (r.status === 'triggered') message.success('采集任务已触发')
+                  else message.warning(r.message || '触发失败')
+                } catch { message.error('触发失败') }
+                finally { setTriggering(false) }
+              }}>手动采集</Button>
+            )}
+            {canExport && (
+              <Button icon={<DownloadOutlined />} onClick={async () => {
+                try {
+                  const blob = await exportMetrics('csv', period)
+                  const url = URL.createObjectURL(blob)
+                  const a = document.createElement('a')
+                  a.href = url
+                  a.download = 'code_metrics.csv'
+                  a.click()
+                  URL.revokeObjectURL(url)
+                  message.success('导出成功')
+                } catch { message.error('导出失败') }
+              }}>导出 CSV</Button>
+            )}
+          </Space>
+        ) : undefined}
+      />
       {(!detailModal.requiresDetail || canDetail) && (
         <Modal
           open={detailModal.visible}

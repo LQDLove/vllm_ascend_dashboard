@@ -288,11 +288,8 @@ function JobBoard() {
 
   return (
     <div>
-      {/* 页面标题和操作区 */}
-      <div className="ws-page-header" style={{ marginBottom: 16 }}>
-        <div>
-          <h1 className="ws-page-title">Job 运行统计</h1>
-        </div>
+      {/* 操作区 */}
+      <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 12 }}>
         <Space>
           <Select
             value={daysFilter}

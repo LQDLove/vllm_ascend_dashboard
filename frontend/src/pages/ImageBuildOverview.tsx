@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Button, Select, Space, Tabs, Typography, message } from 'antd'
+import { Button, Select, Space, Tabs, message } from 'antd'
 import { PlayCircleOutlined, ReloadOutlined } from '@ant-design/icons'
 
 import ImageBuildArchivePanel from '../components/ImageBuildArchivePanel'
@@ -47,36 +47,30 @@ export default function ImageBuildOverview() {
 
   return (
     <div>
-      <div style={{ marginBottom: 16, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
-        <div>
-          <Typography.Title level={4} style={{ margin: 0 }}>日构建镜像</Typography.Title>
-          <Typography.Text type="secondary" style={{ fontSize: 13 }}>
-            查看日构建镜像版本、可用镜像源与拉取命令，以及全部冒烟通过后的归档版本
-          </Typography.Text>
-        </div>
-        <Space wrap>
-          <Select
-            aria-label="日构建查看范围"
-            value={days}
-            style={{ width: 120 }}
-            onChange={setDays}
-            options={DAYS_OPTIONS}
-          />
-          <Button icon={<ReloadOutlined />} onClick={refreshAll}>刷新</Button>
-          {can('image.monitor.refresh') && (
-            <Button
-              icon={<PlayCircleOutlined />}
-              loading={checkMutation.isPending}
-              onClick={() => checkMutation.mutate()}
-            >
-              立即检测
-            </Button>
-          )}
-        </Space>
-      </div>
       <Tabs
         activeKey={activeTab}
         onChange={setActiveTab}
+        tabBarExtraContent={(
+          <Space wrap>
+            <Select
+              aria-label="日构建查看范围"
+              value={days}
+              style={{ width: 120 }}
+              onChange={setDays}
+              options={DAYS_OPTIONS}
+            />
+            <Button icon={<ReloadOutlined />} onClick={refreshAll}>刷新</Button>
+            {can('image.monitor.refresh') && (
+              <Button
+                icon={<PlayCircleOutlined />}
+                loading={checkMutation.isPending}
+                onClick={() => checkMutation.mutate()}
+              >
+                立即检测
+              </Button>
+            )}
+          </Space>
+        )}
         items={[
           {
             key: 'overview',

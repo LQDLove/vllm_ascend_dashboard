@@ -39,7 +39,7 @@ import dayjs from 'dayjs'
 import type { ColumnsType } from 'antd/es/table'
 import './ProjectBoardConfig.css'
 
-const { Text, Title } = Typography
+const { Text } = Typography
 
 interface ModelSupportEntryWithKey extends ModelSupportEntry {
   key: string
@@ -747,15 +747,6 @@ function ProjectBoardConfig() {
 
   return (
     <div className="stripe-page-container pbc-page">
-      {/* 页面标题 */}
-      <div className="pbc-page-header">
-        <Title level={3}>
-          <SettingOutlined className="pbc-header-icon" />
-          项目看板配置
-        </Title>
-        <Text type="secondary">配置项目看板设置和数据</Text>
-      </div>
-
       {/* Tab 页 */}
       <Tabs
         activeKey={activeTabKey}

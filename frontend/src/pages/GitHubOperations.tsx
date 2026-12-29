@@ -168,7 +168,7 @@ export default function GitHubOperations() {
     setPage(1)
   }
 
-  return <DailyCasePage title="GitHub 操作记录">
+  return <DailyCasePage>
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
       <Form form={form} className="github-operation-filters" layout="vertical" onFinish={applyFilters}>
         <Form.Item name="credential_source" label="Token 来源">

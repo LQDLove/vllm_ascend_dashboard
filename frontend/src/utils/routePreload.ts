@@ -36,6 +36,7 @@ const ROUTE_LOADERS: ReadonlyArray<readonly [string, Loader]> = [
   ['/admin/users', () => import('../pages/UserManagement')],
   ['/admin/system', () => import('../pages/SystemConfig')],
   ['/admin/github-operations', () => import('../pages/GitHubOperations')],
+  ['/admin/feedback', () => import('../pages/FeedbackManagement')],
   ['/admin/notifications', () => import('../pages/SmtpConfig')],
   ['/admin/daily-report', () => import('../pages/DailyReportConfig')],
   ['/admin/ci-board-config', () => import('../pages/CIBoardConfig')],

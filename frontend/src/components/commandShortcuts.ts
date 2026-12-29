@@ -103,6 +103,7 @@ const ROUTE_KEYWORDS: Record<string, readonly string[]> = {
   '/admin/notifications': ['admin', 'notification', 'smtp', 'email', 'feishu', 'dingtalk', '通知', '通知服务', '邮件'],
   '/admin/daily-report': ['admin', 'daily', 'report', 'push', 'email', '运行日报推送', '每日运行报告', '日报', '推送'],
   '/admin/github-operations': ['admin', 'github', 'operations', 'audit', 'log', '操作记录', '审计'],
+  '/admin/feedback': ['admin', 'feedback', 'suggestion', 'bug', 'issue', '意见反馈', '反馈', '建议', '吐槽', '问题'],
 }
 
 export function normalizeCommandPath(rawPath: string): string {

@@ -889,7 +889,7 @@ export default function ImageBuild() {
   }
 
   return (
-    <DailyCasePage title="镜像构建">
+    <DailyCasePage>
       <Tabs
         className="daily-stable-tabs"
         activeKey={activeTab}

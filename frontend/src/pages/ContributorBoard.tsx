@@ -4867,25 +4867,6 @@ function ContributorBoard() {
 
     return (
       <div className="stripe-project-page ws-container-scope ws-stack">
-        <header className="ws-page-header cb-page-header">
-          <h1 className="ws-page-title cb-page-title">
-            <GithubOutlined className="cb-page-title-icon" />
-            <span>贡献者与提交分析</span>
-          </h1>
-          {repos.length > 0 && (
-            <Select
-              allowClear
-              aria-label="选择仓库"
-              placeholder="选择仓库（影响所有 Tab）"
-              value={selectedRepo}
-              onChange={setSelectedRepo}
-              className="cb-repo-select"
-              options={repoOptions}
-              suffixIcon={<SearchOutlined />}
-            />
-          )}
-        </header>
-
         {repos.length === 0 && (
           <Result
             status="warning"
@@ -4899,6 +4880,18 @@ function ContributorBoard() {
         <Tabs
           activeKey={activeTab}
           items={tabItems}
+          tabBarExtraContent={repos.length > 0 ? (
+            <Select
+              allowClear
+              aria-label="选择仓库"
+              placeholder="选择仓库（影响所有 Tab）"
+              value={selectedRepo}
+              onChange={setSelectedRepo}
+              className="cb-repo-select"
+              options={repoOptions}
+              suffixIcon={<SearchOutlined />}
+            />
+          ) : undefined}
           onChange={(key) => {
             setActiveTab(key as typeof activeTab)
           }}

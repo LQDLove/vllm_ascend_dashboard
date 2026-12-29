@@ -81,7 +81,7 @@ function DailyPipelineCollection() {
     { title: '操作', key: 'actions', width: 85, search: false, render: (_, row) =>
       <Link className="daily-collection-link" to={'/daily-pipeline/collection/runs/' + row.runId} state={{ returnTo: '/daily-pipeline/collection' }}>详情</Link> },
   ]
-  return <DailyCasePage title="流水线采集">
+  return <DailyCasePage>
     {contextHolder}
     <div className="daily-collection-page">
       <ProTable<DailyCollectionRun> className="daily-collection-table" size="small" rowKey="runId" columns={canSeeHistory ? columns : columns.filter(col => col.key !== 'triggerHistory')}

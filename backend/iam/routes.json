@@ -741,5 +741,12 @@
   "POST /api/v1/iam/roles/preview": "iam.role.edit",
   "PUT /api/v1/iam/roles": "iam.role.edit",
   "POST /api/v1/iam/users/{user_id}/preview": "iam.role.assign",
-  "PUT /api/v1/iam/users/{user_id}/roles": "iam.role.assign"
+  "PUT /api/v1/iam/users/{user_id}/roles": "iam.role.assign",
+  "POST /api/v1/feedback": "self.feedback",
+  "GET /api/v1/feedback/mine": "self.feedback",
+  "GET /api/v1/feedback/attachments/{attachment_id}": "self.feedback",
+  "GET /api/v1/feedback": "feedback.read",
+  "GET /api/v1/feedback/{feedback_id}": "feedback.read",
+  "PATCH /api/v1/feedback/{feedback_id}": "feedback.manage",
+  "DELETE /api/v1/feedback/{feedback_id}": "feedback.manage"
 }

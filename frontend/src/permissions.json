@@ -40,5 +40,6 @@
   "/admin/system": "system.read",
   "/admin/notifications": "notify.read",
   "/admin/daily-report": "digest.read",
-  "/admin/github-operations": "github.audit.read"
+  "/admin/github-operations": "github.audit.read",
+  "/admin/feedback": "feedback.read"
 }

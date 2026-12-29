@@ -29,7 +29,7 @@ import E2ECoverageTab from '../components/coverage/E2ECoverageTab'
 import NightlyGanttTab from '../components/NightlyGanttTab'
 import './TestObservabilityDashboard.css'
 
-const { Text, Title } = Typography
+const { Text } = Typography
 
 const MemoTestCaseFeatureMatrixTab = memo(TestCaseFeatureMatrixTab)
 const MemoUTCoverageTab = memo(UTCoverageTab)
@@ -1299,15 +1299,13 @@ function TestObservabilityDashboard() {
 
   return (
     <div className="stripe-test-board-page ws-container-scope ws-stack">
-      <div className="stripe-page-header">
-        <Title level={3} className="stripe-page-title">
-          <DashboardOutlined className="stripe-page-icon" />
-          测试看板
-        </Title>
-        <Text className="stripe-page-description">
-          测试健康评分、Flaky 检测、失败分类与责任矩阵
-        </Text>
-        <div className="test-board-actions">
+      {/* Decouple tab indicator updates from heavy panel mounts so the glass ink-bar glides immediately. */}
+      <Tabs
+        className="workspace-tabs test-board-tabs"
+        activeKey={activeTab}
+        onChange={handleTabChange}
+        items={TAB_ITEMS}
+        tabBarExtraContent={(
           <Space wrap>
             <Tooltip title={!canSync ? '需要测试同步权限' : undefined}>
               <span>
@@ -1346,15 +1344,7 @@ function TestObservabilityDashboard() {
               </span>
             </Tooltip>
           </Space>
-        </div>
-      </div>
-
-      {/* Decouple tab indicator updates from heavy panel mounts so the glass ink-bar glides immediately. */}
-      <Tabs
-        className="workspace-tabs test-board-tabs"
-        activeKey={activeTab}
-        onChange={handleTabChange}
-        items={TAB_ITEMS}
+        )}
       />
 
       <div className="test-board-panels">

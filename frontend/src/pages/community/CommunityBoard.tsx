@@ -77,14 +77,7 @@ export default function CommunityBoard({ page }: { page: CommunityPage }) {
 
   return (
     <div className="ws-container-scope ws-stack">
-      <header className="ws-page-header">
-        <div className="ws-page-header__copy">
-          <h1 className="ws-page-title">{page.title}</h1>
-          <div className="ws-page-meta">{scope}</div>
-        </div>
-        <Button icon={<ReloadOutlined />} onClick={() => void query.refetch()}
-          disabled={query.isLoading} loading={query.isRefetching}>刷新</Button>
-      </header>
+      <h1 className="visually-hidden">{page.title}</h1>
       {query.isError && <QueryFailure subject={page.title} error={query.error} hasData={!!query.data}
         retrying={query.isFetching} onRetry={() => query.refetch()} />}
       {query.isLoading && <LoadingState layout="section" label={`正在加载${page.title}`} />}
@@ -94,7 +87,11 @@ export default function CommunityBoard({ page }: { page: CommunityPage }) {
           <div className="ws-section-header">
             <Input prefix={<SearchOutlined />} value={search} allowClear style={{ width: 320, maxWidth: '100%' }}
               onChange={e => setSearch(e.target.value)} aria-label="搜索当前结果" placeholder="搜索当前结果" />
-            <span className="ws-section-subtitle" aria-live="polite">共 {rows.length} 条 · 社区只读</span>
+            <div className="ws-section-actions">
+              <span className="ws-section-subtitle" aria-live="polite">共 {rows.length} 条 · {scope} · 社区只读</span>
+              <Button icon={<ReloadOutlined />} onClick={() => void query.refetch()}
+                disabled={query.isLoading} loading={query.isRefetching}>刷新</Button>
+            </div>
           </div>
           <div className="ws-section-body">
             <Table<SummaryRow> size="small" columns={columns} dataSource={rows} scroll={{ x: 'max-content' }}

@@ -20,7 +20,6 @@ import {
   CheckCircleOutlined,
   ClockCircleOutlined,
   CloseCircleOutlined,
-  ExperimentOutlined,
   SyncOutlined,
 } from '@ant-design/icons'
 import { useNavigate } from 'react-router-dom'
@@ -38,7 +37,7 @@ import { FailureReasonList, StatusBar } from './upstream-test/shared'
 import { LoadingState, RefreshProgress } from '../components/LoadingFeedback'
 import './upstream-test/upstream-test.css'
 
-const { Text, Title } = Typography
+const { Text } = Typography
 
 const CONCLUSION_META: Record<string, { label: string; color: string }> = {
   success: { label: '成功', color: 'success' },
@@ -234,22 +233,17 @@ export default function UpstreamTest() {
         aria-label="上游测试概览与同步操作"
       >
         <div className="ws-command-bar__start">
-          <div className="up-header-left">
-            <Title level={4} style={{ margin: 0 }}>
-              <ExperimentOutlined className="up-header-icon" /> 上游测试
-            </Title>
-            <Text type="secondary" style={{ fontSize: 12 }}>
-              vLLM 上游用例执行情况 · 数据来源{' '}
-              <a
-                href={`https://github.com/${overview?.source_repo || 'vllm-ascend/upstream-test'}`}
-                target="_blank"
-                rel="noreferrer"
-              >
-                {overview?.source_repo || 'vllm-ascend/upstream-test'}
-              </a>{' '}
-              · 每日自动同步
-            </Text>
-          </div>
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            数据来源{' '}
+            <a
+              href={`https://github.com/${overview?.source_repo || 'vllm-ascend/upstream-test'}`}
+              target="_blank"
+              rel="noreferrer"
+            >
+              {overview?.source_repo || 'vllm-ascend/upstream-test'}
+            </a>{' '}
+            · 每日自动同步
+          </Text>
         </div>
         <div className="ws-command-bar__end">
           {overview?.fetched_at && (

@@ -1389,13 +1389,6 @@ function ResourceDashboard() {
 
   return (
     <div className="stripe-page-container ws-container-scope ws-stack">
-      <header className="ws-page-header">
-        <div>
-          <h1 className="ws-page-title">资源看板</h1>
-          <div className="ws-page-meta">Kubernetes 资源池 CPU · 内存 · NPU 分配</div>
-        </div>
-      </header>
-
       <Tabs
         className="workspace-tabs"
         activeKey={activeTab}

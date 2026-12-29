@@ -7,7 +7,7 @@ import {
 import {
   ArrowDownOutlined, BarChartOutlined, CheckCircleOutlined, CloseCircleOutlined,
   ExperimentOutlined, HistoryOutlined, InboxOutlined, MailOutlined,
-  MessageOutlined, NotificationOutlined, PhoneOutlined, SendOutlined, SettingOutlined, TeamOutlined,
+  MessageOutlined, PhoneOutlined, SendOutlined, SettingOutlined, TeamOutlined,
 } from '@ant-design/icons'
 import { useSmtpConfig, useUpdateSmtpConfig } from '../hooks/useSmtpConfig'
 import type { SmtpConfigUpdate, SmtpTestResult } from '../services/smtpConfig'
@@ -176,30 +176,20 @@ function SmtpConfigPage() {
 
   return (
     <div className="notification-center ws-container-scope ws-stack">
-      <div className="nc-page-header">
-        <div>
-          <h1 className="nc-page-title">
-            <span className="nc-page-icon"><NotificationOutlined /></span>
-            通知服务
-          </h1>
-          <div className="nc-page-subtitle">
-            统一管理邮件、短信、语音电话、联系人与通知策略。告警按语音 → 短信 → 邮件降级，所有发送与 IVR 操作均可追溯。
-          </div>
-        </div>
-        <div className="nc-status-strip">
-          {canReadMail && canChannels && (<Tag
-            bordered={false}
-            color={readyCount === 3 ? 'success' : readyCount > 0 ? 'processing' : 'warning'}
-            style={{ borderRadius: 12, paddingInline: 10 }}
-          >
-            通道就绪 {readyCount} / 3
-          </Tag>)}
-        </div>
-      </div>
-
       <div className="ws-master-detail ws-master-detail--compact nc-workspace">
         <aside className="ws-master-detail__rail ws-master-detail__rail--sticky">
           <nav className="ws-section-card ws-section-card--compact nc-nav-card" aria-label="通知服务导航">
+            {canReadMail && canChannels && (
+              <div className="nc-status-strip" style={{ marginBottom: 10 }}>
+                <Tag
+                  bordered={false}
+                  color={readyCount === 3 ? 'success' : readyCount > 0 ? 'processing' : 'warning'}
+                  style={{ borderRadius: 12, paddingInline: 10 }}
+                >
+                  通道就绪 {readyCount} / 3
+                </Tag>
+              </div>
+            )}
             <div
               className="nc-nav-groups"
               role="tablist"

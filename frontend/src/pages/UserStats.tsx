@@ -16,7 +16,6 @@ import {
 import type { ColumnsType } from 'antd/es/table'
 import {
   ArrowRightOutlined,
-  BarChartOutlined,
   LoginOutlined,
   ReloadOutlined,
   RiseOutlined,
@@ -43,7 +42,7 @@ import {
 import { errorText, responseErrorText } from '../utils/requestError'
 import './UserStats.css'
 
-const { Title, Text } = Typography
+const { Text } = Typography
 
 type PeriodDays = 7 | 30 | 90
 type TrendViewMode = 'chart' | 'table'
@@ -471,13 +470,6 @@ function UserStats() {
 
   return (
     <div className="stripe-page-container ws-container-scope ws-stack">
-      <div className="stripe-page-header" style={{ marginBottom: 0 }}>
-        <Title level={3} className="stripe-page-title">
-          <BarChartOutlined className="stripe-page-icon" />
-          使用统计
-        </Title>
-      </div>
-
       {/* 周期筛选命令栏 */}
       <div
         className="ws-command-bar ws-command-bar--subtle"

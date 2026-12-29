@@ -46,6 +46,7 @@ const UserManagement = lazy(() => import('./pages/UserManagement'))
 const WorkflowActionPermissions = lazy(() => import('./components/WorkflowActionPermissions'))
 const SystemConfig = lazy(() => import('./pages/SystemConfig'))
 const GitHubOperations = lazy(() => import('./pages/GitHubOperations'))
+const FeedbackManagement = lazy(() => import('./pages/FeedbackManagement'))
 const Models = lazy(() => import('./pages/Models'))
 const ModelDetail = lazy(() => import('./pages/ModelDetail'))
 const ModelBoardConfig = lazy(() => import('./pages/ModelBoardConfig'))
@@ -480,6 +481,7 @@ function App() {
                   <Route path="admin/notifications" element={<SmtpConfig />} />
                   <Route path="admin/smtp-config" element={<Navigate to="/admin/notifications" replace />} />
                   <Route path="admin/daily-report" element={<DailyReportConfigPage />} />
+                  <Route path="admin/feedback" element={<FeedbackManagement />} />
                 </Route>
                 {/* 404 兜底页面（保留工作台导航与深浅色主题） */}
                 <Route path="*" element={<NotFoundPage />} />

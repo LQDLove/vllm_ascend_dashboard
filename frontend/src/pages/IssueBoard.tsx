@@ -55,7 +55,7 @@ import {
 import { LoadingState, RefreshProgress } from '../components/LoadingFeedback'
 import './IssueBoard.css'
 
-const { Text, Title } = Typography
+const { Text } = Typography
 
 const PAGE_SIZE = 20
 const DAYS_OPTIONS = [
@@ -343,51 +343,43 @@ export default function IssueBoard() {
 
   return (
     <div className="issue-board-page ws-container-scope ws-stack">
-      <div className="stripe-page-header">
-        <div className="issue-board-header-row">
-          <div className="issue-board-header-left">
-            <Title level={3} className="stripe-page-title">
-              Issue 看板
-            </Title>
-            <Text className="stripe-page-description">
-              实时读取 GitHub 仓库 issue：总量、新增与关闭趋势、标签分布
-            </Text>
-            {overview?.generated_at && (
-              <Text type="secondary" style={{ fontSize: 12 }}>
-                数据时间 {dayjs(overview.generated_at).format('YYYY-MM-DD HH:mm')}
-                {overview.cached ? '（缓存）' : ''}
-              </Text>
-            )}
-          </div>
-          <div className="issue-board-header-actions">
-            {overview?.repository && (
-              <a
-                className="issue-board-repo-link"
-                href={`https://github.com/${overview.repository}/issues`}
-                target="_blank"
-                rel="noreferrer"
-              >
-                <GithubOutlined /> {overview.repository}
-              </a>
-            )}
-            <Select
-              aria-label="统计周期"
-              value={days}
-              options={DAYS_OPTIONS}
-              style={{ width: 120 }}
-              onChange={(value) => setDays(value)}
-            />
-            <Button
-              icon={<ReloadOutlined />}
-              loading={overviewQuery.isFetching}
-              onClick={() => {
-                overviewQuery.refetch()
-                issuesQuery.refetch()
-              }}
+      <div className="ws-command-bar" role="toolbar" aria-label="Issue 看板筛选与刷新">
+        <div className="ws-command-bar__start">
+          {overview?.repository && (
+            <a
+              className="issue-board-repo-link"
+              href={`https://github.com/${overview.repository}/issues`}
+              target="_blank"
+              rel="noreferrer"
             >
-              刷新
-            </Button>
-          </div>
+              <GithubOutlined /> {overview.repository}
+            </a>
+          )}
+          {overview?.generated_at && (
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              数据时间 {dayjs(overview.generated_at).format('YYYY-MM-DD HH:mm')}
+              {overview.cached ? '（缓存）' : ''}
+            </Text>
+          )}
+        </div>
+        <div className="ws-command-bar__end">
+          <Select
+            aria-label="统计周期"
+            value={days}
+            options={DAYS_OPTIONS}
+            style={{ width: 120 }}
+            onChange={(value) => setDays(value)}
+          />
+          <Button
+            icon={<ReloadOutlined />}
+            loading={overviewQuery.isFetching}
+            onClick={() => {
+              overviewQuery.refetch()
+              issuesQuery.refetch()
+            }}
+          >
+            刷新
+          </Button>
         </div>
       </div>
 

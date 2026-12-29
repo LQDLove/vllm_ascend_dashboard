@@ -14,6 +14,7 @@ import {
   ExperimentOutlined,
   GithubOutlined,
   MergeOutlined,
+  MessageOutlined,
   NotificationOutlined,
   PullRequestOutlined,
   PlayCircleOutlined,
@@ -167,6 +168,7 @@ const navigation: NavItem[] = [
       { path: '/admin/notifications', icon: <NotificationOutlined />, name: '通知服务' },
       { path: '/admin/daily-report', icon: <SendOutlined />, name: '运行日报推送' },
       { path: '/admin/github-operations', icon: <GithubOutlined />, name: 'GitHub 操作记录' },
+      { path: '/admin/feedback', icon: <MessageOutlined />, name: '意见反馈' },
     ],
   },
 ]

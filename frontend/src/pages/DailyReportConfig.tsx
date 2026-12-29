@@ -23,7 +23,7 @@ import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import './DailyReportConfig.tsx.css'
 
-const { Text, Title } = Typography
+const { Text } = Typography
 
 const reportStatusLabel = (status: string) => ({
   generating: '生成中',
@@ -264,28 +264,6 @@ function DailyReportConfigPage() {
 
   return (
     <div className="stripe-page-container daily-report-page">
-      <div className="stripe-page-header">
-        <div className="report-page-heading">
-          <Title level={3} className="stripe-page-title">每日运行报告</Title>
-          <Text>查看 CI、模型测试和项目动态，管理日报发送计划。</Text>
-        </div>
-        {canGenerate && (
-          <Space>
-            <Tooltip title="生成草稿，不会立即发送邮件">
-              <Button
-                type="primary"
-                icon={<SendOutlined />}
-                loading={triggering}
-                onClick={handleGenerateDraft}
-                className="stripe-btn-primary"
-              >
-                生成日报草稿
-              </Button>
-            </Tooltip>
-          </Space>
-        )}
-      </div>
-
       {configQuery.isError && (
         <QueryFailure subject="日报配置" hasData={!!config} retrying={configQuery.isFetching} onRetry={configQuery.refetch} />
       )}
@@ -293,7 +271,11 @@ function DailyReportConfigPage() {
         <QueryFailure subject="最新报告" hasData={!!latestData} retrying={latestQuery.isFetching} onRetry={latestQuery.refetch} />
       )}
 
-      <section className="report-overview" aria-label="日报运行状态" aria-busy={configLoading || latestLoading}>
+      <section
+        className={`report-overview${canGenerate ? ' report-overview--with-action' : ''}`}
+        aria-label="日报运行状态"
+        aria-busy={configLoading || latestLoading}
+      >
         <div className="report-overview-item">
           <span className="report-overview-icon"><ClockCircleOutlined /></span>
           <div>
@@ -320,6 +302,21 @@ function DailyReportConfigPage() {
             {(can('digest.preview') || can('digest.send')) && latestData && !('message' in latestData) && <em>{latestData.report_date}</em>}
           </div>
         </div>
+        {canGenerate && (
+          <div className="report-overview-action">
+            <Tooltip title="生成草稿，不会立即发送邮件">
+              <Button
+                type="primary"
+                icon={<SendOutlined />}
+                loading={triggering}
+                onClick={handleGenerateDraft}
+                className="stripe-btn-primary"
+              >
+                生成日报草稿
+              </Button>
+            </Tooltip>
+          </div>
+        )}
       </section>
 
       {triggerResult && (

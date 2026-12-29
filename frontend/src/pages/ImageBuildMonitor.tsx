@@ -2164,17 +2164,11 @@ export default function ImageBuildMonitor() {
     <div>
       <style>{IMAGE_BUILD_MONITOR_STYLE}</style>
       <div style={{ marginBottom: 16, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
-        <div>
-          <Typography.Title level={4} style={{ margin: 0 }}>定时 Workflow 监控</Typography.Title>
-          <Text type="secondary" style={{ fontSize: 13 }}>
-            监控定时 Workflow（镜像构建、Nightly 冒烟等）的失败、未触发与长时间卡住，并邮件通知责任人
-          </Text>
-          <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginTop: 2, fontVariantNumeric: 'tabular-nums' }}>
-            最近检测成功：{fmtTime(overview?.monitor_health?.last_success_at)}
-            {overview?.monitor_health?.last_checked_at
-              ? ` · 最近检测：${fmtTime(overview.monitor_health.last_checked_at)}`
-              : ''}
-          </div>
+        <div style={{ fontSize: 12, color: 'var(--text-tertiary)', fontVariantNumeric: 'tabular-nums' }}>
+          最近检测成功：{fmtTime(overview?.monitor_health?.last_success_at)}
+          {overview?.monitor_health?.last_checked_at
+            ? ` · 最近检测：${fmtTime(overview.monitor_health.last_checked_at)}`
+            : ''}
         </div>
         <Space wrap>
           <Select

@@ -30,7 +30,7 @@ import FeatureCompatibilityTab from '../components/FeatureCompatibilityTab'
 import { LoadingState, RefreshProgress } from '../components/LoadingFeedback'
 import './Models.css'
 
-const { Title, Text } = Typography
+const { Text } = Typography
 
 const VALID_TABS = new Set(['overview', 'support-matrix', 'feature-compatibility'])
 const VALID_STATUSES = new Set(['active', 'inactive'])
@@ -798,16 +798,6 @@ function Models() {
 
   return (
     <div className="stripe-models-page ws-container-scope ws-stack">
-      {/* 页面标题 */}
-      <div className="stripe-page-header">
-        <Title level={3} className="stripe-page-title">
-          模型看板
-        </Title>
-        <Text className="stripe-page-description">
-          模型验证报告 · 支持矩阵 · 特性互操作
-        </Text>
-      </div>
-
       <Tabs
         className="workspace-tabs"
         activeKey={activeTab}

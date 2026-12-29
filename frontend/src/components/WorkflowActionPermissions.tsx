@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Alert, Button, Drawer, Flex, Input, Segmented, Select, Table, Tabs, Tag, Tooltip, Typography } from 'antd'
-import { PlusOutlined, ReloadOutlined, SafetyCertificateOutlined, SearchOutlined, TeamOutlined } from '@ant-design/icons'
+import { PlusOutlined, ReloadOutlined, SearchOutlined, TeamOutlined } from '@ant-design/icons'
 import { getMembers, getPermissions, getRoles, type Member, type Role } from '../services/iam'
 import { useCurrentUser } from '../hooks/useCurrentUser'
 import { responseErrorText } from '../utils/requestError'
@@ -79,11 +79,17 @@ export default function WorkflowActionPermissions() {
 
   return (
     <div className="stripe-page-container ws-container-scope ws-stack">
-      <div className="stripe-page-header iam-header" style={{ marginBottom: 0 }}>
-        <h1 className="stripe-page-title"><SafetyCertificateOutlined className="stripe-page-icon" />权限中心</h1>
-        <Link className="stripe-action-link" to="/admin/users"><TeamOutlined /> 用户管理</Link>
-      </div>
-      <Tabs className="iam-tabs" activeKey={tab} onChange={switchTab} items={tabs} />
+      <Tabs
+        className="iam-tabs"
+        activeKey={tab}
+        onChange={switchTab}
+        items={tabs}
+        tabBarExtraContent={(
+          <Link className="stripe-action-link" to="/admin/users">
+            <TeamOutlined /> 用户管理
+          </Link>
+        )}
+      />
       {tab === 'actions' ? (
         <section className="ws-bento-2col ws-bento-align-start" aria-label="Actions 凭据与 GitHub 安全策略">
           <WorkflowActionCredential />
