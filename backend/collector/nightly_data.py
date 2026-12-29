@@ -29,7 +29,7 @@ from infrastructure.persistence.models import (
 )
 from infrastructure.persistence.run_attempts import (
     extract_run_attempt,
-    is_current_run_attempt,
+    resolve_effective_run_jobs,
 )
 from services.ci_nightly_config import (
     hardware_from_workflow_name,
@@ -38,9 +38,12 @@ from services.ci_nightly_config import (
     sync_nightly_cases_from_yaml_content,
 )
 from services.ci_run_sync import (
+    ACTIONABLE_FAILURE_CONCLUSIONS,
     CANCELLED_JOB_CATEGORY,
     CANCELLED_JOB_NOTE,
+    FAILED_JOB_CONCLUSIONS,
     apply_cancelled_failure_defaults,
+    mark_rerun_succeeded_note,
     parse_repo_owner_name,
     resolve_run_archive_timestamp,
     resolve_tracked_branch_map_for_watch_config,
@@ -325,15 +328,41 @@ class NightlyDataCollector:
             if workflow_names.get(job.run_id) == job.workflow_name
         ]
 
-        # A GitHub re-run keeps the same workflow run ID but creates a new set
-        # of jobs. Only jobs from the final attempt are valid for the daily
-        # tracker; otherwise cancelled jobs from an interrupted attempt are
-        # incorrectly materialized as failures.
-        tracked_jobs = [
-            job
-            for job in tracked_jobs
-            if is_current_run_attempt(job.data, workflow_attempt.get(job.run_id))
-        ]
+        # Attempt-1 baseline rule for multi-attempt runs:
+        # Attempt 1 (earliest executed attempt) is the baseline; subsequent
+        # attempts can ONLY overwrite failures with ``success``. Load all jobs
+        # (including successes) only for multi-attempt runs so single-attempt
+        # runs incur zero extra queries.
+        multi_attempt_run_ids = sorted(
+            {
+                job.run_id
+                for job in tracked_jobs
+                if job.run_id is not None and (workflow_attempt.get(job.run_id) or 1) > 1
+            }
+        )
+        succeeded_by_run: dict[int, set[str]] = {}
+        if multi_attempt_run_ids:
+            multi_rows = (
+                await self.db.execute(
+                    select(CIJob).where(CIJob.run_id.in_(multi_attempt_run_ids))
+                )
+            ).scalars().all()
+            jobs_by_multi_run: dict[int, list[CIJob]] = {}
+            for row in multi_rows:
+                if workflow_names.get(row.run_id) == row.workflow_name:
+                    jobs_by_multi_run.setdefault(row.run_id, []).append(row)
+            single_attempt_jobs = [
+                job for job in tracked_jobs if job.run_id not in jobs_by_multi_run
+            ]
+            resolved_multi_jobs: list[CIJob] = []
+            for rid, run_jobs in jobs_by_multi_run.items():
+                for eff in resolve_effective_run_jobs(run_jobs):
+                    eff_concl = (eff.conclusion or "").strip().lower()
+                    if eff_concl == "success":
+                        succeeded_by_run.setdefault(rid, set()).add(eff.job_name)
+                    elif eff_concl in FAILED_JOB_CONCLUSIONS:
+                        resolved_multi_jobs.append(eff)
+            tracked_jobs = single_attempt_jobs + resolved_multi_jobs
 
         # Enforce Workflow Watch Rules as the single source of truth:
         # when watch rules are configured, ONLY runs matching at least one
@@ -417,6 +446,15 @@ class NightlyDataCollector:
 
         new_count = 0
         corrected_count = 0
+        if succeeded_by_run:
+            for rec in existing_records:
+                if getattr(rec, "deleted_at", None) is not None:
+                    continue
+                if rec.run_id in succeeded_by_run and rec.job_name in succeeded_by_run[rec.run_id]:
+                    next_notes = mark_rerun_succeeded_note(rec.notes)
+                    if next_notes != rec.notes:
+                        rec.notes = next_notes
+                        corrected_count += 1
         for job in tracked_jobs:
             report_date = self._report_date_for_job(
                 job,
@@ -469,36 +507,51 @@ class NightlyDataCollector:
                 # failure is more actionable than an earlier cancellation of
                 # the same test on the same reporting day.
                 prev_conclusion = getattr(existing, "conclusion", None)
+                prev_conclusion_norm = (prev_conclusion or "").strip().lower()
+                incoming_conclusion_norm = (job.conclusion or "").strip().lower()
                 previous_job_id = existing.job_id
+                same_run = existing.run_id == job.run_id
+                is_different_job = (
+                    previous_job_id is not None
+                    and job.job_id is not None
+                    and int(previous_job_id) != int(job.job_id)
+                )
                 upgraded_to_failure = False
-                if job.conclusion == "failure" and prev_conclusion != "failure":
-                    existing.run_id = job.run_id
-                    existing.job_id = job.job_id
-                    existing.conclusion = job.conclusion
-                    existing.started_at = job.started_at
-                    existing.completed_at = job.completed_at
-                    existing.duration_seconds = job.duration_seconds
-                    existing.hardware = job.hardware
-                    existing.github_job_url = github_url
-                    if previous_job_id is not None:
-                        existing_by_job_id.pop(previous_job_id, None)
-                    if job.job_id is not None:
-                        existing_by_job_id[job.job_id] = existing
-                    if apply_cancelled_failure_defaults(
-                        existing,
-                        conclusion=job.conclusion,
-                        prev_conclusion=prev_conclusion,
+                if not (same_run and is_different_job):
+                    if (
+                        incoming_conclusion_norm in ACTIONABLE_FAILURE_CONCLUSIONS
+                        and prev_conclusion_norm not in ACTIONABLE_FAILURE_CONCLUSIONS
                     ):
-                        corrected_count += 1
-                    if job.job_id is not None and previous_job_id != job.job_id:
-                        upgraded_to_failure = True
-                elif (job.conclusion or "").strip().lower() == "cancelled":
-                    if apply_cancelled_failure_defaults(
-                        existing,
-                        conclusion=job.conclusion,
-                        prev_conclusion=prev_conclusion,
+                        existing.run_id = job.run_id
+                        existing.job_id = job.job_id
+                        existing.conclusion = job.conclusion
+                        existing.started_at = job.started_at
+                        existing.completed_at = job.completed_at
+                        existing.duration_seconds = job.duration_seconds
+                        existing.hardware = job.hardware
+                        existing.github_job_url = github_url
+                        if previous_job_id is not None:
+                            existing_by_job_id.pop(previous_job_id, None)
+                        if job.job_id is not None:
+                            existing_by_job_id[job.job_id] = existing
+                        if apply_cancelled_failure_defaults(
+                            existing,
+                            conclusion=job.conclusion,
+                            prev_conclusion=prev_conclusion,
+                        ):
+                            corrected_count += 1
+                        if job.job_id is not None and previous_job_id != job.job_id:
+                            upgraded_to_failure = True
+                    elif (
+                        incoming_conclusion_norm == "cancelled"
+                        and prev_conclusion_norm not in ACTIONABLE_FAILURE_CONCLUSIONS
                     ):
-                        corrected_count += 1
+                        if apply_cancelled_failure_defaults(
+                            existing,
+                            conclusion=job.conclusion,
+                            prev_conclusion=prev_conclusion,
+                        ):
+                            corrected_count += 1
                 is_rerun = (workflow_attempt.get(job.run_id) or 1) > 1
                 target_report_date = (
                     report_date

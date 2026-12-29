@@ -107,8 +107,8 @@ from infrastructure.persistence.models import (
 )
 from infrastructure.persistence.run_attempts import (
     extract_run_attempt,
-    filter_current_run_attempt,
-    is_current_run_attempt,
+    resolve_effective_jobs_by_run,
+    resolve_effective_run_jobs,
 )
 from reporting.ci_daily_report_builder import _parse_model_and_yaml
 from services.ci_nightly_config import (
@@ -1202,17 +1202,28 @@ async def list_runs(
         return []
 
     run_ids = [run.run_id for run in runs]
-    # 与 /runs/{run_id}/jobs 详情保持同一口径：只统计当前 GitHub run_attempt 的 job，
-    # 避免重跑后把旧 attempt 的 job 也计入（否则列表统计会翻倍、与详情不一致）。
+    # 与 /runs/{run_id}/jobs 详情保持同一口径：首轮为基准，后续重跑仅成功覆盖失败。
     job_rows = (await db.execute(
-        select(CIJob.run_id, CIJob.status, CIJob.conclusion, CIJob.data)
-        .where(CIJob.run_id.in_(run_ids))
+        select(
+            CIJob.run_id,
+            CIJob.job_id,
+            CIJob.job_name,
+            CIJob.status,
+            CIJob.conclusion,
+            CIJob.started_at,
+            CIJob.completed_at,
+            CIJob.data,
+        ).where(CIJob.run_id.in_(run_ids))
     )).all()
     attempt_by_run = {run.run_id: extract_run_attempt(run.data) for run in runs}
+    run_status_by_id = {run.run_id: run.status for run in runs}
+    effective_rows = resolve_effective_jobs_by_run(
+        job_rows,
+        attempt_by_run=attempt_by_run,
+        run_status_by_id=run_status_by_id,
+    )
     counters: dict[int, dict[str, int]] = {}
-    for row in job_rows:
-        if not is_current_run_attempt(row.data, attempt_by_run.get(row.run_id)):
-            continue
+    for row in effective_rows:
         c = counters.setdefault(
             row.run_id,
             {"total": 0, "executed": 0, "skipped": 0, "success": 0,
@@ -1264,10 +1275,25 @@ async def get_run_by_id(
         )
 
     job_rows = (await db.execute(
-        select(CIJob.status, CIJob.conclusion, CIJob.data)
-        .where(CIJob.run_id == run.run_id)
+        select(
+            CIJob.job_id,
+            CIJob.job_name,
+            CIJob.status,
+            CIJob.conclusion,
+            CIJob.started_at,
+            CIJob.completed_at,
+            CIJob.data,
+        ).where(CIJob.run_id == run.run_id)
     )).all()
     current_attempt = extract_run_attempt(run.data)
+    effective_rows = (
+        resolve_effective_run_jobs(
+            job_rows,
+            prefer_in_progress=(run.status or "").lower() != "completed",
+        )
+        if (current_attempt is None or current_attempt > 1)
+        else job_rows
+    )
     counts = {
         "total": 0,
         "executed": 0,
@@ -1277,9 +1303,7 @@ async def get_run_by_id(
         "in_progress": 0,
         "cancelled": 0,
     }
-    for row in job_rows:
-        if not is_current_run_attempt(row.data, current_attempt):
-            continue
+    for row in effective_rows:
         counts["total"] += 1
         conclusion = row.conclusion
         if conclusion is not None and conclusion != "skipped":
@@ -1857,7 +1881,16 @@ async def list_workflow_status_runs(
             rid: extract_run_attempt(ci_runs_by_id[rid].data)
             for rid in page_ci_run_ids
         }
-        cases_by_run = await _load_workflow_case_stats_by_run(db, page_ci_run_ids, attempt_by_run)
+        run_status_by_id = {
+            rid: ci_runs_by_id[rid].status
+            for rid in page_ci_run_ids
+        }
+        cases_by_run = await _load_workflow_case_stats_by_run(
+            db,
+            page_ci_run_ids,
+            attempt_by_run,
+            run_status_by_id=run_status_by_id,
+        )
         for item in page_items:
             if item.run_id in cases_by_run:
                 item.cases = cases_by_run[item.run_id]
@@ -1882,6 +1915,8 @@ async def _load_workflow_case_stats_by_run(
     db: AsyncSession,
     run_ids: list[int],
     attempt_by_run: dict[int, int | None],
+    *,
+    run_status_by_id: dict[int, str | None] | None = None,
 ) -> dict[int, WorkflowCaseStats | None]:
     """Compute WorkflowCaseStats per run_id without reading CIJob.data for single-attempt runs."""
     if not run_ids:
@@ -1917,9 +1952,12 @@ async def _load_workflow_case_stats_by_run(
             await db.execute(
                 select(
                     CIJob.run_id,
+                    CIJob.job_id,
                     CIJob.job_name,
                     CIJob.status,
                     CIJob.conclusion,
+                    CIJob.started_at,
+                    CIJob.completed_at,
                     case(
                         (valid_job_json, func.json_extract(CIJob.data, "$.run_attempt")),
                         else_=None,
@@ -1927,17 +1965,24 @@ async def _load_workflow_case_stats_by_run(
                 ).where(CIJob.run_id.in_(rerun_ids))
             )
         ).all()
+        raw_rerun_rows: dict[int, list[Any]] = {rid: [] for rid in rerun_ids}
+        job_attempts: dict[int, int | None] = {}
         for row in rows:
-            target_attempt = attempt_by_run.get(row.run_id)
-            if target_attempt is not None:
-                raw_ja = _unquote_json_scalar(row.job_run_attempt)
-                try:
-                    ja = int(raw_ja) if raw_ja is not None else None
-                except ValueError:
-                    ja = None
-                if ja is not None and ja != target_attempt:
-                    continue
-            jobs_by_run.setdefault(row.run_id, []).append(row)
+            raw_ja = _unquote_json_scalar(row.job_run_attempt)
+            try:
+                ja = int(raw_ja) if raw_ja is not None else None
+            except ValueError:
+                ja = None
+            if row.job_id is not None:
+                job_attempts[int(row.job_id)] = ja
+            raw_rerun_rows.setdefault(row.run_id, []).append(row)
+        for rid, run_rows in raw_rerun_rows.items():
+            run_status = (run_status_by_id.get(rid) or "").strip().lower() if run_status_by_id else ""
+            jobs_by_run[rid] = resolve_effective_run_jobs(
+                run_rows,
+                job_attempts=job_attempts,
+                prefer_in_progress=bool(run_status and run_status != "completed"),
+            )
 
     return {rid: _workflow_case_stats(jobs_by_run.get(rid, [])) for rid in run_ids}
 
@@ -2215,7 +2260,17 @@ async def list_workflow_status_branch_cards(
         for rid in included_run_ids
         if rid in entry_by_run_id
     }
-    cases_by_run = await _load_workflow_case_stats_by_run(db, included_run_ids, attempt_by_run)
+    run_status_by_id = {
+        rid: entry_by_run_id[rid].get("status")
+        for rid in included_run_ids
+        if rid in entry_by_run_id
+    }
+    cases_by_run = await _load_workflow_case_stats_by_run(
+        db,
+        included_run_ids,
+        attempt_by_run,
+        run_status_by_id=run_status_by_id,
+    )
 
     cards: list[WorkflowBranchCard] = []
     total_workflows = 0
@@ -2401,7 +2456,13 @@ async def _sync_branch_archives_with_live_runs(
     }
     existing_run_ids = list(live_by_run_id.keys())
     attempt_by_run = {rid: info[2] for rid, info in live_by_run_id.items()}
-    cases_by_run = await _load_workflow_case_stats_by_run(db, existing_run_ids, attempt_by_run)
+    run_status_by_id = {rid: info[0] for rid, info in live_by_run_id.items()}
+    cases_by_run = await _load_workflow_case_stats_by_run(
+        db,
+        existing_run_ids,
+        attempt_by_run,
+        run_status_by_id=run_status_by_id,
+    )
 
     any_dirty = False
     for row in rows:
@@ -2824,12 +2885,14 @@ async def get_run_live_status(
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"GitHub 刷新失败: {exc}") from exc
 
-    run_attempt = extract_run_attempt(run.data)
-    current_jobs = [job for job in all_jobs if is_current_run_attempt(job.data, run_attempt)]
+    effective_jobs = resolve_effective_run_jobs(
+        all_jobs,
+        prefer_in_progress=(run.status or "").lower() != "completed",
+    )
     return _build_workflow_status_run(
         run,
         display_name=_workflow_run_display_name(run),
-        cases=_workflow_case_stats(current_jobs),
+        cases=_workflow_case_stats(effective_jobs),
     )
 
 
@@ -2878,9 +2941,11 @@ async def rerun_ci_run_failed_jobs(
     all_jobs = list(
         (await db.execute(select(CIJob).where(CIJob.run_id == run_id))).scalars().all()
     )
-    run_attempt = extract_run_attempt(run.data)
-    current_jobs = [job for job in all_jobs if is_current_run_attempt(job.data, run_attempt)]
-    cases = _workflow_case_stats(current_jobs)
+    effective_jobs = resolve_effective_run_jobs(
+        all_jobs,
+        prefer_in_progress=(run.status or "").lower() != "completed",
+    )
+    cases = _workflow_case_stats(effective_jobs)
     has_failure = (cases.failure > 0) or (run.conclusion in ("failure", "timed_out", "cancelled"))
     if not has_failure:
         raise HTTPException(
@@ -3338,7 +3403,11 @@ async def list_jobs_by_run(
     result = await db.execute(stmt)
     jobs = result.scalars().all()
     current_attempt = extract_run_attempt(run.data) if run else None
-    jobs = filter_current_run_attempt(jobs, current_attempt)
+    if current_attempt is None or current_attempt > 1:
+        jobs = resolve_effective_run_jobs(
+            jobs,
+            prefer_in_progress=bool(run is not None and (run.status or "").lower() != "completed"),
+        )
     job_fo_map = await _build_job_model_fo_map(db, jobs)
 
     response = []
@@ -3423,17 +3492,18 @@ async def list_jobs(
     run_ids = {job.run_id for job in jobs if job.run_id is not None}
     if run_ids:
         run_result = await db.execute(
-            select(CIResult.run_id, CIResult.data).where(CIResult.run_id.in_(run_ids))
+            select(CIResult.run_id, CIResult.status, CIResult.data).where(CIResult.run_id.in_(run_ids))
         )
-        run_attempts = {
-            run_id: extract_run_attempt(run_data)
-            for run_id, run_data in run_result.all()
-        }
-        jobs = [
-            job
-            for job in jobs
-            if is_current_run_attempt(job.data, run_attempts.get(job.run_id))
-        ]
+        run_attempts: dict[int, int | None] = {}
+        run_statuses: dict[int, str | None] = {}
+        for run_id, run_status, run_data in run_result.all():
+            run_attempts[run_id] = extract_run_attempt(run_data)
+            run_statuses[run_id] = run_status
+        jobs = resolve_effective_jobs_by_run(
+            jobs,
+            attempt_by_run=run_attempts,
+            run_status_by_id=run_statuses,
+        )
     job_fo_map = await _build_job_model_fo_map(db, jobs)
 
     response = []
@@ -6748,9 +6818,18 @@ async def export_nightly_test_case_runs(
         for snapshot in snapshots:
             snapshots_by_workflow.setdefault(snapshot.workflow_name, []).append(snapshot)
 
+        runs_by_id_export = {run.run_id: run for _, run in jobs_and_runs}
+        attempt_by_run_export = {
+            rid: extract_run_attempt(run.data) for rid, run in runs_by_id_export.items()
+        }
+        effective_export_jobs = resolve_effective_jobs_by_run(
+            [job for job, _ in jobs_and_runs],
+            attempt_by_run=attempt_by_run_export,
+        )
         matched: list[tuple[CIJob, CIResult, NightlyTestCase]] = []
-        for job, run in jobs_and_runs:
-            if not is_current_run_attempt(job.data, extract_run_attempt(run.data)):
+        for job in effective_export_jobs:
+            run = runs_by_id_export.get(job.run_id)
+            if run is None:
                 continue
             branch = _nightly_export_branch(job, run)
             branch_aliases = {branch, branch.replace("releases-", "releases/", 1)}

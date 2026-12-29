@@ -23,7 +23,7 @@ from infrastructure.persistence.models import (
 )
 from infrastructure.persistence.run_attempts import (
     extract_run_attempt,
-    is_current_run_attempt,
+    resolve_effective_run_jobs,
 )
 from reporting.ci_daily_report_builder import _parse_model_and_yaml
 from services.ci_workflow_watch import (
@@ -52,6 +52,7 @@ from tooling.model_fo_mapping import (
 logger = logging.getLogger(__name__)
 
 BEIJING_TZ = timezone(timedelta(hours=8))
+ACTIONABLE_FAILURE_CONCLUSIONS = frozenset({"failure", "timed_out", "startup_failure"})
 FAILED_JOB_CONCLUSIONS = ("failure", "timed_out", "startup_failure", "cancelled")
 RERUN_SUCCESS_NOTE = "重跑成功"
 CANCELLED_JOB_NOTE = "用例被cancel"
@@ -390,7 +391,10 @@ def apply_cancelled_failure_defaults(
 ) -> bool:
     """Apply or clear auto-filled defaults for cancelled jobs without overwriting manual edits."""
     is_cancelled = (conclusion or "").strip().lower() == "cancelled"
-    was_cancelled = (prev_conclusion or "").strip().lower() == "cancelled"
+    prev_norm = (prev_conclusion or "").strip().lower()
+    was_cancelled = prev_norm == "cancelled"
+    if is_cancelled and prev_norm in ACTIONABLE_FAILURE_CONCLUSIONS:
+        return False
     has_manual_edit = bool((getattr(record, "updated_by", None) or "").strip())
     if has_manual_edit:
         return False
@@ -419,23 +423,6 @@ def apply_cancelled_failure_defaults(
     return changed
 
 
-def _latest_job_by_name(jobs: list[CIJob]) -> dict[str, CIJob]:
-    """Return the latest CIJob per job_name across attempts for a single run."""
-    latest: dict[str, CIJob] = {}
-    latest_key: dict[str, tuple[int, datetime, int]] = {}
-    for job in jobs:
-        attempt = extract_run_attempt(job.data) or 0
-        ts = job.completed_at or job.started_at or datetime.min
-        if ts.tzinfo is not None:
-            ts = ts.astimezone(UTC).replace(tzinfo=None)
-        key = (attempt, ts, int(job.job_id or 0))
-        prev_key = latest_key.get(job.job_name)
-        if prev_key is None or key >= prev_key:
-            latest[job.job_name] = job
-            latest_key[job.job_name] = key
-    return latest
-
-
 async def sync_run_failure_records(
     db: AsyncSession,
     run: CIResult,
@@ -446,7 +433,13 @@ async def sync_run_failure_records(
     track_branch: str | None = None,
     materialized_job_ids: set[int] | None = None,
 ) -> dict[str, int]:
-    """Option B realtime failure sync: insert/update failed jobs immediately; keep rows and mark '重跑成功' in notes when rerun succeeds."""
+    """Option B realtime failure sync with Attempt-1 baseline semantics.
+
+    Attempt 1 (the earliest executed attempt of each job) is the baseline.
+    Subsequent reruns can ONLY overwrite failures with ``success`` (marking
+    ``重跑成功`` in progress notes). A later failure, timeout, or cancellation
+    never overwrites an earlier success or an earlier baseline failure record.
+    """
     if not track_failures or getattr(run, "deleted_at", None) is not None:
         return {"inserted": 0, "updated": 0, "deleted": 0}
 
@@ -471,10 +464,10 @@ async def sync_run_failure_records(
     if not jobs:
         return {"inserted": 0, "updated": 0, "deleted": 0}
 
-    latest_by_name = _latest_job_by_name(jobs)
+    effective_jobs = resolve_effective_run_jobs(jobs)
     succeeded_names = {
-        name
-        for name, job in latest_by_name.items()
+        job.job_name
+        for job in effective_jobs
         if (job.status or "").lower() == "completed" and (job.conclusion or "").lower() == "success"
     }
 
@@ -496,10 +489,9 @@ async def sync_run_failure_records(
                 updated += 1
 
     run_attempt = extract_run_attempt(run.data)
-    current_jobs = [job for job in jobs if is_current_run_attempt(job.data, run_attempt)]
     failed_jobs = [
         job
-        for job in current_jobs
+        for job in effective_jobs
         if (job.status or "").lower() == "completed"
         and (job.conclusion or "").lower() in FAILED_JOB_CONCLUSIONS
     ]
@@ -601,6 +593,7 @@ async def sync_run_failure_records(
                 if (not is_rerun_attempt and existing.report_date != report_date)
                 else existing.report_date
             )
+            row_changed = False
             if target_report_date != existing.report_date or existing.source_branch != branch:
                 conflict = (
                     await db.execute(
@@ -618,44 +611,89 @@ async def sync_run_failure_records(
                 if conflict is None:
                     existing.report_date = target_report_date
                     existing.source_branch = branch
+                    row_changed = True
             prev_conclusion = existing.conclusion
+            prev_conclusion_norm = (prev_conclusion or "").strip().lower()
+            incoming_conclusion_norm = (job.conclusion or "").strip().lower()
+            is_cancelled = incoming_conclusion_norm == "cancelled"
             previous_job_id = existing.job_id
-            existing.run_id = run.run_id
-            existing.job_id = job.job_id
-            existing.conclusion = job.conclusion
-            existing.started_at = job.started_at
-            existing.completed_at = job.completed_at
-            existing.duration_seconds = job.duration_seconds
-            existing.hardware = job.hardware or run.hardware
-            existing.github_job_url = github_url
-            apply_cancelled_failure_defaults(
-                existing,
-                conclusion=job.conclusion,
-                prev_conclusion=prev_conclusion,
+            same_run = existing.run_id == run.run_id
+            is_different_job = (
+                previous_job_id is not None
+                and job.job_id is not None
+                and int(previous_job_id) != int(job.job_id)
             )
+            # Attempt 1 is the baseline:
+            # 1) Within the same run_id, a different attempt's non-success job NEVER
+            #    overwrites the existing baseline failure/cancelled record (only rerun
+            #    success updates progress notes to 「重跑成功」).
+            # 2) Across distinct runs on the same day, never let a cancelled job
+            #    downgrade an actionable failure or replace an earlier cancelled log.
+            preserve_existing = (
+                (same_run and is_different_job)
+                or (is_cancelled and prev_conclusion_norm in ACTIONABLE_FAILURE_CONCLUSIONS)
+                or (is_cancelled and prev_conclusion_norm == "cancelled" and is_different_job)
+            )
+            if not preserve_existing:
+                new_hardware = job.hardware or run.hardware
+                if (
+                    existing.run_id != run.run_id
+                    or existing.job_id != job.job_id
+                    or existing.conclusion != job.conclusion
+                    or existing.started_at != job.started_at
+                    or existing.completed_at != job.completed_at
+                    or existing.duration_seconds != job.duration_seconds
+                    or existing.hardware != new_hardware
+                    or existing.github_job_url != github_url
+                ):
+                    row_changed = True
+                existing.run_id = run.run_id
+                existing.job_id = job.job_id
+                existing.conclusion = job.conclusion
+                existing.started_at = job.started_at
+                existing.completed_at = job.completed_at
+                existing.duration_seconds = job.duration_seconds
+                existing.hardware = new_hardware
+                existing.github_job_url = github_url
+                if apply_cancelled_failure_defaults(
+                    existing,
+                    conclusion=job.conclusion,
+                    prev_conclusion=prev_conclusion,
+                ):
+                    row_changed = True
             if (not existing.display_name or existing.display_name == existing.job_name) and display_name:
-                existing.display_name = display_name
+                if existing.display_name != display_name:
+                    existing.display_name = display_name
+                    row_changed = True
             if (not existing.test_model or existing.test_model == existing.job_name) and test_model:
-                existing.test_model = test_model
+                if existing.test_model != test_model:
+                    existing.test_model = test_model
+                    row_changed = True
             if model_fo or snapshot is not None:
-                existing.model_fo = model_fo
+                if existing.model_fo != model_fo:
+                    existing.model_fo = model_fo
+                    row_changed = True
             if owner_group_pl or snapshot is not None:
-                existing.owner_group_pl = owner_group_pl
+                if existing.owner_group_pl != owner_group_pl:
+                    existing.owner_group_pl = owner_group_pl
+                    row_changed = True
             if not existing.deployment_type and deployment_type:
                 existing.deployment_type = deployment_type
-            is_cancelled = (job.conclusion or "").strip().lower() == "cancelled"
+                row_changed = True
             if (
-                materialized_job_ids is not None
+                not preserve_existing
+                and materialized_job_ids is not None
                 and job.job_id is not None
                 and not is_cancelled
                 and RERUN_SUCCESS_NOTE not in (existing.notes or "")
                 and (
                     previous_job_id != job.job_id
-                    or (prev_conclusion or "").strip().lower() == "cancelled"
+                    or prev_conclusion_norm == "cancelled"
                 )
             ):
                 materialized_job_ids.add(int(job.job_id))
-            updated += 1
+            if row_changed:
+                updated += 1
         else:
             is_cancelled = (job.conclusion or "").strip().lower() == "cancelled"
             record = DailyFailureRecord(

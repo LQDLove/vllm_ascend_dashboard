@@ -414,7 +414,10 @@ async def test_sync_run_failure_records_reports_new_and_rerun_failed_job_ids():
         await db.commit()
         assert ids2 == set()
 
-        # Attempt 2: both the previously failed job and previously cancelled job fail with new job_ids.
+        # Attempt 2: neither the previously failed job nor the previously cancelled job
+        # overwrites its Attempt 1 baseline, so no rerun job_ids are re-queued for auto-analysis.
+        # A job that was skipped in Attempt 1 and executes/fails for the first time in Attempt 2
+        # IS materialized and queued once.
         ts2 = datetime(2026, 12, 24, 0, 35, 0)
         run2 = CIResult(
             workflow_name="Nightly-A5",
@@ -428,6 +431,19 @@ async def test_sync_run_failure_records_reports_new_and_rerun_failed_job_ids():
             started_at=ts1,
             completed_at=ts2,
             data=json.dumps({"run_attempt": 2, "head_branch": "main"}),
+        )
+        skipped_a1 = CIJob(
+            run_id=51401402293,
+            job_id=158822320999,
+            workflow_name="Nightly-A5",
+            job_name="single-node (main, FirstExecOnAttempt2, linux-a5-8, FirstExecOnAttempt2.yaml)",
+            status="completed",
+            conclusion="skipped",
+            started_at=ts1,
+            completed_at=ts1,
+            duration_seconds=0,
+            hardware="A5",
+            data=json.dumps({"run_attempt": 1, "head_branch": "main"}),
         )
         rerun_failed_a = CIJob(
             run_id=51401402293,
@@ -455,17 +471,30 @@ async def test_sync_run_failure_records_reports_new_and_rerun_failed_job_ids():
             hardware="A5",
             data=json.dumps({"run_attempt": 2, "head_branch": "main"}),
         )
+        first_exec_failed = CIJob(
+            run_id=51401402293,
+            job_id=159067488999,
+            workflow_name="Nightly-A5",
+            job_name=skipped_a1.job_name,
+            status="completed",
+            conclusion="failure",
+            started_at=ts2,
+            completed_at=ts2,
+            duration_seconds=300,
+            hardware="A5",
+            data=json.dumps({"run_attempt": 2, "head_branch": "main"}),
+        )
         ids3: set[int] = set()
         await sync_run_failure_records(
             db,  # type: ignore[arg-type]
             run2,
-            [failed_job, cancelled_job, rerun_failed_a, rerun_failed_b],
+            [failed_job, cancelled_job, skipped_a1, rerun_failed_a, rerun_failed_b, first_exec_failed],
             track_failures=True,
             repository="vllm-project/vllm-ascend",
             materialized_job_ids=ids3,
         )
         await db.commit()
-        assert ids3 == {159067488106, 159067488267}
+        assert ids3 == {159067488999}
     finally:
         await db.close()
         engine.dispose()
